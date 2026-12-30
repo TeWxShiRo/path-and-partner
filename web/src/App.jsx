@@ -84,8 +84,8 @@ export default function App() {
 }
 
 function AuthScreen({ mode, setMode, onAuthed }) {
-  const [email, setEmail] = useState("alex@example.com");
-  const [password, setPassword] = useState("password123");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
   const [dob, setDob] = useState("");
   const [error, setError] = useState("");
@@ -130,14 +130,7 @@ function AuthScreen({ mode, setMode, onAuthed }) {
             {mode === "login" ? "Need an account?" : "Have an account?"}
           </button>
         </div>
-        <p className="muted">Sample demo logins, password password123:</p>
-        <div className="row">
-          {["alex@example.com", "blair@example.com", "admin@example.com"].map((demo) => (
-            <button key={demo} className="btn secondary" type="button" onClick={() => { setEmail(demo); setPassword("password123"); }}>
-              {demo.split("@")[0]}
-            </button>
-          ))}
-        </div>
+        <p className="muted">Create an account or sign in with your email.</p>
       </form>
     </div>
   );

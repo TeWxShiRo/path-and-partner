@@ -28,10 +28,7 @@ Open http://127.0.0.1:8000. For frontend hot reload, run `npm run dev` in `web/`
 
 The web client is an installable PWA. If the database is empty outside tests, the API seeds sample members, communities, posts, a match, and a chat.
 
-Demo accounts use password `password123`:
-- `alex@example.com`
-- `blair@example.com`
-- `admin@example.com`
+Sample members are seeded for local demo use. Create your own account to sign in.
 
 The API docs stay at http://127.0.0.1:8000/docs.
 
@@ -42,7 +39,7 @@ The API docs stay at http://127.0.0.1:8000/docs.
 | `SECRET_KEY` | Yes in production | JWT signing secret. Production refuses the development default |
 | `DATABASE_URL` | No | Defaults to `sqlite:///./path_partner.db` |
 | `CORS_ORIGINS` | No | Comma-separated origins. Defaults to `*` |
-| `ADMIN_EMAIL` | No | Registering this email grants admin review access |
+| `ADMIN_EMAIL` | No | Unused. Registration never grants admin access |
 | `ALGOLIA_APP_ID` | No | Algolia application ID |
 | `ALGOLIA_ADMIN_API_KEY` | No | Server-only write/settings key |
 | `ALGOLIA_SEARCH_API_KEY` | No | Server-only search key used by the FastAPI proxy |

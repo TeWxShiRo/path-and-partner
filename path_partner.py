@@ -426,7 +426,7 @@ def register(
         full_name=full_name,
         date_of_birth=date_of_birth,
         public_id=new_public_id(),
-        is_admin=bool(settings.ADMIN_EMAIL and email.lower() == settings.ADMIN_EMAIL.lower()),
+        is_admin=False,
     )
     session.add(user)
     session.commit()

@@ -22,7 +22,6 @@ MEMBERS = [
     ("eden@example.com", "Eden Walsh", date(1993, 5, 18), "Eden", "Choir practice, soup nights, and handwritten notes.", ["faith", "kindness"], ["singing", "cooking"], "long_term", "ann_arbor_mi"),
     ("farah@example.com", "Farah Haddad", date(1991, 9, 4), "Farah", "Museum afternoons and neighborhood walks.", ["curiosity", "growth"], ["art", "walking"], "dating", "detroit_mi"),
     ("gio@example.com", "Gio Alvarez", date(1989, 12, 1), "Gio", "Pickup soccer and Sunday breakfast.", ["family", "honesty"], ["soccer", "cooking"], "friendship", "chicago_il"),
-    ("admin@example.com", "Admin", date(1985, 6, 1), "Admin", "Care for the community.", ["care", "honesty"], ["moderation"], "community", "ann_arbor_mi"),
 ]
 
 
@@ -122,14 +121,8 @@ def main() -> None:
     with Session(engine) as session:
         users = {}
         for email, full_name, dob, display, bio, values, interests, intent, city in MEMBERS:
-            user = upsert_user(session, email, full_name, dob, admin=email.startswith("admin@"))
+            user = upsert_user(session, email, full_name, dob, admin=False)
             upsert_profile(session, user, display, bio, values, interests, intent, city)
-            if email.startswith("admin@"):
-                profile = session.exec(select(DiscoveryProfile).where(DiscoveryProfile.user_id == user.id)).first()
-                profile.discovery_opt_in = False
-                profile.visibility = "hidden"
-                session.add(profile)
-                session.commit()
             users[email] = user
 
         hikers = ensure_community(
@@ -170,8 +163,7 @@ def main() -> None:
             session.add(RelationshipCheckIn(user_id=alex.id, content="Grateful for a slow morning and an honest talk.", type="gratitude"))
             session.commit()
 
-    print("Seeded demo users. Password for every account: password123")
-    print("Try alex@example.com, blair@example.com, or admin@example.com")
+    print("Seeded sample members, communities, a match, and a chat.")
 
 
 if __name__ == "__main__":

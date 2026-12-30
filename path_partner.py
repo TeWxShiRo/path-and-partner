@@ -1325,6 +1325,11 @@ def web_service_worker():
     from fastapi.responses import FileResponse
     return FileResponse(_web_file("sw.js"), media_type="application/javascript")
 
+@app.get("/theme-init.js")
+def web_theme_init():
+    from fastapi.responses import FileResponse
+    return FileResponse(_web_file("theme-init.js"), media_type="application/javascript")
+
 @app.get("/favicon.ico")
 @app.get("/icon-192.png")
 def web_icon_192():

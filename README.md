@@ -1,70 +1,88 @@
 # Path & Partner
 
-Backend for a values-based social and dating app that still includes the original couples hub: check-ins, journals, health logs, and private chat.
+Launch-ready web app for a values-based social and dating product, with the original private couples hub still included.
 
-**Status:** early prototype (v0.3.0). Not production-ready.
+**Status:** v0.4.0 web preview. Phone apps can reuse the same API later. Not deployed.
 
 ## What it does
-- **Accounts:** register and sign in with JWT auth
-- **Couples hub:** check-ins, milestones, reflection journal, health logs, wallets, XR session metadata
-- **Private chat:** authenticated WebSocket and REST messages delivered only to the two participants
-- **Discovery (opt-in, 18+):** public profile with values, interests, relationship intent, city-level location, visibility controls, and blocking
-- **Communities:** create, join, and list
-- **Search:** FastAPI-proxied member and community search. Uses Algolia when keys are set, otherwise a local database fallback
+- Sign up, sign in, and an 18+ onboarding gate
+- Opt-in discovery profiles, proxied search, likes, matches, blocking, and reporting
+- Communities and posts
+- Private chat
+- Couples hub: check-ins, journal, health logs
+- Admin review queue for user reports and automated moderation flags
+- Optional integrations that stay off until env vars are set
 
-Existing couples data stays private. Discovery is off until a member opts in.
-
-## Run it
+## Run locally
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
+alembic upgrade head
+python scripts/seed.py
 uvicorn path_partner:app --reload
 ```
-Then open http://127.0.0.1:8000/docs.
+
+In a second terminal:
+```bash
+cd web
+npm install
+npm run dev
+```
+
+Open http://127.0.0.1:5173. Demo accounts use password `password123`:
+- `alex@example.com`
+- `blair@example.com`
+- `admin@example.com`
+
+The API docs stay at http://127.0.0.1:8000/docs.
 
 ## Environment variables
 | Name | Required | Purpose |
 | --- | --- | --- |
 | `ENVIRONMENT` | No | `development` (default) or `production` |
-| `SECRET_KEY` | Yes in production | JWT signing secret. Production refuses to start if this is missing or still the development default |
+| `SECRET_KEY` | Yes in production | JWT signing secret. Production refuses the development default |
 | `DATABASE_URL` | No | Defaults to `sqlite:///./path_partner.db` |
 | `CORS_ORIGINS` | No | Comma-separated origins. Defaults to `*` |
+| `ADMIN_EMAIL` | No | Registering this email grants admin review access |
 | `ALGOLIA_APP_ID` | No | Algolia application ID |
-| `ALGOLIA_ADMIN_API_KEY` | No | Server-only write/settings key. Never send this to clients |
+| `ALGOLIA_ADMIN_API_KEY` | No | Server-only write/settings key |
 | `ALGOLIA_SEARCH_API_KEY` | No | Server-only search key used by the FastAPI proxy |
 | `ALGOLIA_INDEX_PREFIX` | No | Optional prefix such as `dev_` |
+| `OPENAI_API_KEY` | No | Enables OpenAI text moderation |
+| `IMAGE_MODERATION_PROVIDER` | No | Reserved for a later image provider |
+| `IMAGE_MODERATION_API_KEY` | No | Image moderation stays a no-op without a provider |
+| `ANTHROPIC_API_KEY` | No | Enables icebreakers and check-in prompts |
+| `ANTHROPIC_MODEL` | No | Defaults to `claude-3-5-haiku-latest` |
+| `SENTRY_DSN` | No | Backend error monitoring |
+| `SENTRY_DSN_FRONTEND` | No | Exposed to the web app through `/config/public` |
+| `RESEND_API_KEY` | No | Transactional email via Resend |
+| `POSTMARK_API_KEY` | No | Transactional email via Postmark |
+| `EMAIL_FROM` | No | From address for email providers |
+| `S3_BUCKET` | No | S3 or Cloudflare R2 bucket |
+| `S3_ENDPOINT_URL` | No | Custom S3 endpoint, required for R2 |
+| `S3_ACCESS_KEY_ID` | No | Object storage access key |
+| `S3_SECRET_ACCESS_KEY` | No | Object storage secret |
+| `S3_REGION` | No | Defaults to `auto` |
+| `S3_PUBLIC_BASE_URL` | No | Public URL prefix for uploaded images |
+| `IDENTITY_PROVIDER` | No | `manual` stub. Persona/Veriff are not integrated |
 
-If any Algolia variable is missing, the API still runs and `/discovery/search/*` queries the database. No Algolia keys belong in git.
+If Algolia keys are missing, search uses the database. If email keys are missing, messages print to the console. If storage keys are missing, photos save under `uploads/`. No secrets belong in git.
 
 ## Tests
 ```bash
 pytest
 ```
-Algolia tests mock the client. They do not call Algolia or need keys.
+Algolia and moderation tests do not call paid APIs.
 
-## Discovery and search notes
-- Members choose a `city_id` from `GET /discovery/cities`. Exact coordinates and street addresses are not stored.
-- Search always goes through FastAPI so age, visibility, and blocks are enforced even if an index is briefly stale.
-- Profile and community writes enqueue a search outbox row. Eligible records are saved to Algolia; hidden, inactive, underage, private, or deleted records are removed.
-- Never indexed: health logs, journals, private chat, wallets, emails, passwords, contact info, date of birth, or exact location.
+## Privacy
+Never indexed or sent to LLM prompts: health logs, journals, private chat, wallets, emails, passwords, date of birth, contact info, or exact location. Icebreakers use public display name, bio, values, and interests only.
 
-### Adding click and conversion events later
-Recommendations can use Algolia Insights after members opt in to analytics:
-
-1. Turn on `clickAnalytics` in proxied search requests so hits include `queryID`.
-2. Give each consenting member a pseudonymous `userToken`. Do not use email or internal numeric IDs.
-3. From the backend, send events with the Insights API, for example:
-   - click: `Profile Clicked` / `Community Clicked` with `objectID`, position, and `queryID`
-   - conversion: `Member Liked`, `Mutual Match`, `Community Joined`
-4. Keep event names stable. Do not send passes, blocks, reports, message text, health data, journal data, or location.
-5. Proxy recommendation reads through FastAPI and reapply age, visibility, and bidirectional block filters.
-6. Until enough events exist, rank “people you may like” from shared values, interests, intent, and city in the database.
-
-## Roadmap
-- Likes, matches, reports, and community posts
-- Consent-based Algolia Insights events and recommendations
-- Mobile and web clients
+## Deferred
+- Native phone apps
+- Live Algolia, OpenAI, Anthropic, Sentry, email, and R2 keys
+- Paid identity providers
+- Algolia Insights / Recommend
 
 ## License
 MIT. See LICENSE.

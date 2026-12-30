@@ -8,7 +8,17 @@ os.environ["DATABASE_URL"] = f"sqlite:///{_DB_PATH}"
 os.environ["SECRET_KEY"] = "unit-test-secret-key-please-change"
 os.environ["ENVIRONMENT"] = "test"
 os.environ["CORS_ORIGINS"] = "*"
-for _key in ("ALGOLIA_APP_ID", "ALGOLIA_ADMIN_API_KEY", "ALGOLIA_SEARCH_API_KEY"):
+for _key in (
+    "ALGOLIA_APP_ID",
+    "ALGOLIA_ADMIN_API_KEY",
+    "ALGOLIA_SEARCH_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "SENTRY_DSN",
+    "RESEND_API_KEY",
+    "POSTMARK_API_KEY",
+    "S3_BUCKET",
+):
     os.environ.pop(_key, None)
 
 import pytest
@@ -18,6 +28,8 @@ from sqlmodel import SQLModel
 from path_partner import app, engine
 import discovery  # noqa: F401
 import search
+import social  # noqa: F401
+import recommendations  # noqa: F401
 
 
 @pytest.fixture

@@ -2,8 +2,11 @@ fastapi
 uvicorn[standard]
 sqlmodel
 pydantic-settings
-python-jose[cryptography]
+PyJWT>=2.15
+cryptography>=49
 passlib[bcrypt]
+argon2-cffi
+pillow
 python-multipart
 algoliasearch>=4,<5
 alembic

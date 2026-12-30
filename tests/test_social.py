@@ -24,7 +24,8 @@ def test_report_block_and_admin_queue(client):
     _, target, _ = _adult(client, "target@example.com", "Target")
     register_user(client, "admin@example.com", date_of_birth="1985-01-01")
     with Session(engine) as session:
-        admin = session.exec(select(User).where(User.email == "admin@example.com")).first()
+        from path_partner import find_user_by_email
+        admin = find_user_by_email(session, "admin@example.com")
         admin.is_admin = True
         session.add(admin)
         session.commit()
@@ -81,7 +82,8 @@ def test_community_posts_and_flagged_moderation(client):
     set_text_moderator(None)
 
     with Session(engine) as session:
-        admin_user = session.exec(select(User).where(User.email == "poster@example.com")).first()
+        from path_partner import find_user_by_email
+        admin_user = find_user_by_email(session, "poster@example.com")
         admin_user.is_admin = True
         session.add(admin_user)
         session.commit()
@@ -124,7 +126,7 @@ def test_verification_stub_and_console_email(client, capsys):
 def test_underage_registration_is_rejected(client):
     response = client.post(
         "/auth/register",
-        json={"email": "minor@example.com", "password": "password123", "date_of_birth": "2015-01-01"},
+        json={"email": "minor@example.com", "password": "Password123", "date_of_birth": "2015-01-01"},
     )
     assert response.status_code == 403
 

@@ -192,7 +192,7 @@ def like_member(
             session.add(Match(user_low_id=low, user_high_id=high))
             session.commit()
             send_email(
-                target.email,
+                __import__("path_partner").plain_email(target),
                 "You have a new match on Path & Partner",
                 "Someone you liked also liked you. Open the app to start a conversation.",
             )
@@ -289,6 +289,8 @@ def resolve_report(
     session: Session = Depends(get_session),
 ):
     require_admin(current_user)
+    from security import audit
+    audit(session, "admin_resolve_report", current_user.public_id)
     if payload.status not in {"reviewing", "resolved", "dismissed"}:
         raise HTTPException(status_code=422, detail="Invalid status")
     report = session.get(Report, report_id)
@@ -450,9 +452,9 @@ async def upload_profile_photo(
     session: Session = Depends(get_session),
 ):
     content = await file.read()
-    if len(content) > 5_000_000:
-        raise HTTPException(status_code=413, detail="Image too large")
-    url = store_image(file.filename or "photo.jpg", content, file.content_type or "image/jpeg")
+    from security import sanitize_image
+    content, sniffed = sanitize_image(content)
+    url = store_image("photo", content, sniffed)
     image_result = get_image_moderator().moderate(url)
     current_user.photo_url = url
     session.add(current_user)

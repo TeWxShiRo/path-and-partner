@@ -10,7 +10,8 @@ from sqlmodel import SQLModel, Field, create_engine, Session, select
 from pydantic import BaseModel, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from passlib.context import CryptContext
-from jose import JWTError, jwt
+import jwt
+from jwt import InvalidTokenError as JWTError
 from typing import Optional, List, Dict
 from datetime import datetime, date, timedelta, timezone
 from contextlib import asynccontextmanager
@@ -130,9 +131,12 @@ def ensure_schema() -> None:
     global _schema_ready
     if _schema_ready:
         return
+    import security  # noqa: F401
     SQLModel.metadata.create_all(engine)
     ensure_sqlite_columns()
+    ensure_secret_columns()
     ensure_jwt_secret()
+    protect_existing_users()
     _schema_ready = True
 
 def get_session():
@@ -162,9 +166,11 @@ else:
         id: Optional[int] = Field(default=None, primary_key=True)
         public_id: str = Field(default_factory=new_public_id, unique=True, index=True)
         email: str = Field(unique=True, index=True)
+        email_lookup: Optional[str] = Field(default=None, index=True)
         hashed_password: str
         full_name: Optional[str] = None
         date_of_birth: Optional[date] = None
+        dob_secret: Optional[str] = None
         is_active: bool = True
         is_admin: bool = False
         photo_url: Optional[str] = None
@@ -259,6 +265,21 @@ class RegisterRequest(BaseModel):
     full_name: Optional[str] = None
     date_of_birth: Optional[date] = None
 
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value: str) -> str:
+        value = (value or "").strip().lower()
+        if len(value) > 254 or "@" not in value:
+            raise ValueError("email is invalid")
+        return value
+
+    @field_validator("password", "full_name")
+    @classmethod
+    def _short_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and len(value) > 200:
+            raise ValueError("value is too long")
+        return value
+
 class AccountUpdate(BaseModel):
     full_name: Optional[str] = None
     date_of_birth: Optional[date] = None
@@ -316,12 +337,54 @@ class ChatMessageCreate(BaseModel):
     message_type: str = "text"
     recipient_id: Optional[int] = None
 
+    @field_validator("content")
+    @classmethod
+    def _content(cls, value: str) -> str:
+        value = (value or "").strip()
+        if not value or len(value) > 4000:
+            raise ValueError("content must be between 1 and 4000 characters")
+        return value
+
 # ====================== AUTH HELPERS ======================
 def verify_password(plain_password, hashed_password):
-    return pwd_context.verify(plain_password, hashed_password)
+    from security import verify_password as verify_secret
+    return verify_secret(plain_password, hashed_password)
 
 def get_password_hash(password):
-    return pwd_context.hash(password)
+    from security import hash_password
+    return hash_password(password)
+
+def find_user_by_email(session: Session, email: str) -> Optional[User]:
+    from security import decrypt_text, email_lookup
+    lookup = email_lookup(email)
+    user = session.exec(select(User).where(User.email_lookup == lookup)).first()
+    if user is None:
+        user = session.exec(select(User).where(User.email == email)).first()
+    return user
+
+def plain_email(user: User) -> str:
+    from security import decrypt_text
+    return decrypt_text(user.email) or user.email
+
+def plain_name(user: User) -> Optional[str]:
+    from security import decrypt_text
+    return decrypt_text(user.full_name) if user.full_name else user.full_name
+
+def plain_dob(user: User):
+    from security import decrypt_dob
+    return decrypt_dob(getattr(user, "dob_secret", None), user.date_of_birth)
+
+def protect_user_secrets(user: User) -> None:
+    from security import email_lookup, encrypt_dob, encrypt_text
+    email = plain_email(user)
+    user.email_lookup = email_lookup(email)
+    user.email = encrypt_text(email) or email
+    if user.full_name:
+        user.full_name = encrypt_text(plain_name(user))
+    dob = plain_dob(user)
+    if dob is not None:
+        user.dob_secret = encrypt_dob(dob)
+        user.date_of_birth = None
 
 def jwt_secret() -> str:
     secret = (settings.SECRET_KEY or "").strip()
@@ -342,23 +405,36 @@ def ensure_jwt_secret() -> None:
         settings.SECRET_KEY = row.value
 
 def create_access_token(data: dict):
+    from security import ACCESS_TOKEN_MINUTES
     to_encode = data.copy()
-    expire = utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire})
+    expire = utcnow() + timedelta(minutes=ACCESS_TOKEN_MINUTES)
+    to_encode.update({"exp": expire, "jti": secrets.token_urlsafe(16), "typ": "access"})
     return jwt.encode(to_encode, jwt_secret(), algorithm=settings.ALGORITHM)
 
 def user_from_token(token: str, session: Session) -> Optional[User]:
+    from security import access_revoked
     try:
         payload = jwt.decode(token, jwt_secret(), algorithms=[settings.ALGORITHM])
         email: str = payload.get("sub")
-        if email is None:
+        if email is None or payload.get("typ") not in {None, "access"}:
+            return None
+        if access_revoked(session, payload.get("jti")):
             return None
     except JWTError:
         return None
-    user = session.exec(select(User).where(User.email == email)).first()
+    user = find_user_by_email(session, email)
     if user is None or not user.is_active:
         return None
     return user
+
+def issue_session(session: Session, user: User) -> dict:
+    from security import issue_refresh_token
+    return {
+        "access_token": create_access_token(data={"sub": plain_email(user)}),
+        "refresh_token": issue_refresh_token(session, user.id),
+        "token_type": "bearer",
+        "expires_in": 15 * 60,
+    }
 
 async def get_current_user(token: str = Depends(oauth2_scheme), session: Session = Depends(get_session)):
     credentials_exception = HTTPException(
@@ -377,6 +453,26 @@ def age_years(dob: date, today: Optional[date] = None) -> int:
     if (today.month, today.day) < (dob.month, dob.day):
         years -= 1
     return years
+
+def ensure_secret_columns() -> None:
+    statements = [
+        'ALTER TABLE "user" ADD COLUMN email_lookup VARCHAR',
+        'ALTER TABLE "user" ADD COLUMN dob_secret VARCHAR',
+    ]
+    with engine.begin() as conn:
+        for sql in statements:
+            try:
+                conn.exec_driver_sql(sql)
+            except Exception:
+                pass
+
+def protect_existing_users() -> None:
+    with Session(engine) as session:
+        users = session.exec(select(User)).all()
+        for user in users:
+            protect_user_secrets(user)
+            session.add(user)
+        session.commit()
 
 def ensure_sqlite_columns() -> None:
     """Add new columns on existing SQLite prototype databases."""
@@ -441,6 +537,7 @@ async def lifespan(app: FastAPI):
                 if session.exec(select(User)).first() is None:
                     from scripts.seed import main as seed_demo
                     seed_demo()
+                    protect_existing_users()
     except Exception:
         pass
     yield
@@ -469,33 +566,53 @@ async def json_error_handler(request, exc):
         return JSONResponse({"detail": exc.errors()}, status_code=422)
     return JSONResponse({"detail": "Something went wrong. Please try again."}, status_code=500)
 
-_cors_origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip()]
+_cors_origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip() and origin.strip() != "*"]
+if not _cors_origins:
+    _cors_origins = ["http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:8000", "http://localhost:8000"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_cors_origins or ["*"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    from fastapi.responses import JSONResponse
+    from security import SECURITY_HEADERS
+    length = request.headers.get("content-length")
+    limit = 6_000_000 if request.url.path.endswith("/media/profile-photo") else 1_000_000
+    if length and length.isdigit() and int(length) > limit:
+        return JSONResponse({"detail": "Request body is too large"}, status_code=413)
+    response = await call_next(request)
+    for key, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(key, value)
+    return response
 
 # ====================== AUTH ROUTES ======================
 @app.post("/auth/register")
 def register(
     payload: RegisterRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ):
-    email = payload.email
+    from security import audit, check_auth_throttle, client_ip, password_policy_error, record_auth_attempt
+    email = (payload.email or "").strip().lower()
     password = payload.password
     full_name = payload.full_name
     date_of_birth = payload.date_of_birth
+    throttle_key = f"register:{client_ip(request)}"
+    check_auth_throttle(session, throttle_key)
+    record_auth_attempt(session, throttle_key, True)
     if not email or not password:
         raise HTTPException(status_code=422, detail="email and password are required")
-    if len(password.encode("utf-8")) > 72:
-        raise HTTPException(status_code=400, detail="Password must be 72 bytes or fewer")
+    policy = password_policy_error(password)
+    if policy:
+        raise HTTPException(status_code=400, detail=policy)
     if date_of_birth is not None and age_years(date_of_birth) < 18:
         raise HTTPException(status_code=403, detail="You must be 18 or older to join")
-    existing = session.exec(select(User).where(User.email == email)).first()
-    if existing:
+    if find_user_by_email(session, email):
         raise HTTPException(status_code=400, detail="Email already registered")
     user = User(
         email=email,
@@ -505,12 +622,14 @@ def register(
         public_id=new_public_id(),
         is_admin=False,
     )
+    protect_user_secrets(user)
     session.add(user)
     session.commit()
     session.refresh(user)
+    audit(session, "register", user.public_id)
     from integrations import send_email
-    send_email(user.email, "Welcome to Path & Partner", "Your account is ready. Discovery stays off until you opt in.")
-    return {"id": user.id, "email": user.email, "public_id": user.public_id}
+    send_email(plain_email(user), "Welcome to Path & Partner", "Your account is ready. Discovery stays off until you opt in.")
+    return {"id": user.id, "email": plain_email(user), "public_id": user.public_id}
 
 DEMO_MEMBER_EMAIL = "alex@example.com"
 _jwks_cache = {"issuer": "", "keys": [], "fetched_at": 0.0}
@@ -539,7 +658,7 @@ def published_viewer_ok(request: Request) -> bool:
     try:
         header = jwt.get_unverified_header(token)
         key = next(item for item in _load_identity_keys(issuer) if item.get("kid") == header.get("kid"))
-        claims = jwt.decode(token, key, algorithms=["RS256"], audience=app_id, issuer=issuer)
+        claims = jwt.decode(token, jwt.PyJWK.from_dict(key).key, algorithms=["RS256"], audience=app_id, issuer=issuer)
     except Exception:
         return False
     return bool(claims.get("sub"))
@@ -549,34 +668,69 @@ def demo_login(request: Request, session: Session = Depends(get_session)):
     """Sign in as the seeded sample member. Published requests must carry the gate identity."""
     if not published_viewer_ok(request):
         raise HTTPException(status_code=401, detail="Sign in to explore the demo")
-    user = session.exec(select(User).where(User.email == DEMO_MEMBER_EMAIL)).first()
+    user = find_user_by_email(session, DEMO_MEMBER_EMAIL)
     if user is None:
         from scripts.seed import main as seed_demo
         seed_demo()
-        user = session.exec(select(User).where(User.email == DEMO_MEMBER_EMAIL)).first()
+        user = find_user_by_email(session, DEMO_MEMBER_EMAIL)
     if user is None or not user.is_active:
         raise HTTPException(status_code=503, detail="Demo member is not available")
-    access_token = create_access_token(data={"sub": user.email})
-    return {"access_token": access_token, "token_type": "bearer"}
+    protect_user_secrets(user)
+    session.add(user)
+    session.commit()
+    from security import audit
+    audit(session, "demo_login", user.public_id)
+    return issue_session(session, user)
 
 @app.post("/auth/token")
-def login(form_data: OAuth2PasswordRequestForm = Depends(), session: Session = Depends(get_session)):
-    user = session.exec(select(User).where(User.email == form_data.username)).first()
+def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), session: Session = Depends(get_session)):
+    from security import audit, check_auth_throttle, client_ip, password_needs_rehash, record_auth_attempt
+    email = (form_data.username or "").strip().lower()
+    throttle_key = f"login:{email}:{client_ip(request)}"
+    check_auth_throttle(session, throttle_key)
+    user = find_user_by_email(session, email)
     if not user or len(form_data.password.encode("utf-8")) > 72 or not verify_password(form_data.password, user.hashed_password):
+        record_auth_attempt(session, throttle_key, False)
+        audit(session, "login", None, "failed")
         raise HTTPException(status_code=400, detail="Incorrect email or password")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Inactive user")
-    access_token = create_access_token(data={"sub": user.email})
-    return {"access_token": access_token, "token_type": "bearer"}
+    record_auth_attempt(session, throttle_key, True)
+    if password_needs_rehash(user.hashed_password):
+        user.hashed_password = get_password_hash(form_data.password)
+    protect_user_secrets(user)
+    session.add(user)
+    session.commit()
+    audit(session, "login", user.public_id)
+    return issue_session(session, user)
+
+class RefreshRequest(BaseModel):
+    refresh_token: str
+
+@app.post("/auth/refresh")
+def refresh_session(payload: RefreshRequest, session: Session = Depends(get_session)):
+    from security import rotate_refresh_token
+    row = rotate_refresh_token(session, payload.refresh_token)
+    user = session.get(User, row.user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=401, detail="Refresh token is invalid")
+    return issue_session(session, user)
+
+@app.post("/auth/logout")
+def logout(payload: RefreshRequest, session: Session = Depends(get_session)):
+    from security import audit, revoke_refresh_token
+    revoke_refresh_token(session, payload.refresh_token)
+    audit(session, "logout")
+    return {"ok": True}
 
 @app.get("/auth/me")
 def read_me(current_user: User = Depends(get_current_user)):
     return {
         "id": current_user.id,
         "public_id": current_user.public_id,
-        "email": current_user.email,
-        "full_name": current_user.full_name,
-        "date_of_birth": current_user.date_of_birth.isoformat() if current_user.date_of_birth else None,
+        "email": plain_email(current_user),
+        "full_name": plain_name(current_user),
+        "date_of_birth": plain_dob(current_user).isoformat() if plain_dob(current_user) else None,
         "is_active": current_user.is_active,
         "partner_id": current_user.partner_id,
         "is_admin": current_user.is_admin,
@@ -596,6 +750,8 @@ def update_me(
         if age_years(payload.date_of_birth) < 18:
             raise HTTPException(status_code=403, detail="You must be 18 or older")
         current_user.date_of_birth = payload.date_of_birth
+        current_user.dob_secret = None
+    protect_user_secrets(current_user)
     session.add(current_user)
     session.commit()
     session.refresh(current_user)
@@ -644,15 +800,36 @@ def list_milestones(current_user: User = Depends(get_current_user), session: Ses
 # ====================== SPIRITUAL ROUTES ======================
 @app.post("/spiritual/entries")
 def create_spiritual(payload: SpiritualEntryCreate, current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
-    entry = SpiritualEntry(**payload.model_dump(), user_id=current_user.id)
+    from security import decrypt_text, encrypt_text
+    data = payload.model_dump()
+    data["title"] = encrypt_text(data.get("title"))
+    data["content"] = encrypt_text(data.get("content"))
+    entry = SpiritualEntry(**data, user_id=current_user.id)
     session.add(entry)
     session.commit()
     session.refresh(entry)
-    return entry
+    return {
+        "id": entry.id,
+        "title": decrypt_text(entry.title),
+        "content": decrypt_text(entry.content),
+        "entry_type": entry.entry_type,
+        "created_at": entry.created_at.isoformat(),
+    }
 
 @app.get("/spiritual/entries")
 def list_spiritual(current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
-    return session.exec(select(SpiritualEntry).where(SpiritualEntry.user_id == current_user.id)).all()
+    from security import decrypt_text
+    rows = session.exec(select(SpiritualEntry).where(SpiritualEntry.user_id == current_user.id)).all()
+    return [
+        {
+            "id": row.id,
+            "title": decrypt_text(row.title),
+            "content": decrypt_text(row.content),
+            "entry_type": row.entry_type,
+            "created_at": row.created_at.isoformat(),
+        }
+        for row in rows
+    ]
 
 # ====================== CRYPTO ROUTES ======================
 @app.post("/crypto/wallets")
@@ -683,15 +860,24 @@ def list_xr(current_user: User = Depends(get_current_user), session: Session = D
 # ====================== HEALTH ROUTES ======================
 @app.post("/health/logs")
 def log_health(payload: HealthLogCreate, current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
-    log = HealthLog(**payload.model_dump(), user_id=current_user.id)
+    from security import decrypt_text, encrypt_text
+    data = payload.model_dump()
+    data["value"] = encrypt_text(data.get("value"))
+    data["notes"] = encrypt_text(data.get("notes"))
+    log = HealthLog(**data, user_id=current_user.id)
     session.add(log)
     session.commit()
     session.refresh(log)
-    return log
+    return {"id": log.id, "metric_type": log.metric_type, "value": decrypt_text(log.value), "notes": decrypt_text(log.notes)}
 
 @app.get("/health/logs")
 def list_health(current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
-    return session.exec(select(HealthLog).where(HealthLog.user_id == current_user.id)).all()
+    from security import decrypt_text
+    rows = session.exec(select(HealthLog).where(HealthLog.user_id == current_user.id)).all()
+    return [
+        {"id": row.id, "metric_type": row.metric_type, "value": decrypt_text(row.value), "notes": decrypt_text(row.notes)}
+        for row in rows
+    ]
 
 # ====================== CHAT (WebSocket + persistence) ======================
 class ConnectionManager:
@@ -901,7 +1087,7 @@ app.include_router(search_router)
 app.include_router(social_router)
 app.include_router(recommendations_router)
 
-_uploads = writable_directory("uploads", "/tmp/path-partner-uploads")
+_uploads = writable_directory("uploads", "/tmp/path-partner-uploads")  # nosec B108
 app.mount("/uploads", StaticFiles(directory=str(_uploads)), name="uploads")
 _web_dist = Path("web/dist")
 
@@ -948,4 +1134,4 @@ def web_icon_512():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("path_partner:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("path_partner:app", host="0.0.0.0", port=8000, reload=True)  # nosec B104

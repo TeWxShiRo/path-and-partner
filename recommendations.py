@@ -99,6 +99,10 @@ def icebreaker(
     session: Session = Depends(get_session),
 ):
     require_adult(current_user)
+    from security import check_auth_throttle, record_auth_attempt
+    throttle_key = f"ai:{current_user.public_id}"
+    check_auth_throttle(session, throttle_key)
+    record_auth_attempt(session, throttle_key, True)
     target = session.exec(select(User).where(User.public_id == payload.public_id)).first()
     if target is None or target.id in blocked_user_ids(session, current_user.id):
         raise HTTPException(status_code=404, detail="Profile not found")

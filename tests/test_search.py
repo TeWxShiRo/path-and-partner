@@ -57,7 +57,8 @@ def test_serializers_never_include_private_or_exact_location_fields(client):
     client.post("/crypto/wallets", headers=headers, json={"address": "0xabc", "label": "main"})
 
     with Session(engine) as session:
-        user = session.exec(select(User).where(User.email == "safe@example.com")).first()
+        from path_partner import find_user_by_email
+        user = find_user_by_email(session, "safe@example.com")
         profile = session.exec(select(DiscoveryProfile).where(DiscoveryProfile.user_id == user.id)).first()
         record = serialize_member(user, profile)
         assert record is not None

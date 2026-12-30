@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
 import path_partner
+import security  # noqa: F401
 from path_partner import engine
 
 app = path_partner.app
@@ -48,7 +49,7 @@ def client():
     search.set_search_client(None)
 
 
-def register_user(client, email, password="password123", full_name="Test User", date_of_birth=None):
+def register_user(client, email, password="Password123", full_name="Test User", date_of_birth=None):
     payload = {"email": email, "password": password, "full_name": full_name}
     if date_of_birth:
         payload["date_of_birth"] = date_of_birth
@@ -57,12 +58,12 @@ def register_user(client, email, password="password123", full_name="Test User", 
     return response.json()
 
 
-def login(client, email, password="password123"):
+def login(client, email, password="Password123"):
     response = client.post("/auth/token", data={"username": email, "password": password})
     return response
 
 
-def auth_header(client, email, password="password123"):
+def auth_header(client, email, password="Password123"):
     response = login(client, email, password)
     assert response.status_code == 200, response.text
     token = response.json()["access_token"]

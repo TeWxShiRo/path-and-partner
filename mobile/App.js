@@ -119,7 +119,7 @@ export default function App() {
   if (!me) {
     return (
       <SafeAreaView style={styles.screen}>
-        <Text style={styles.title}>Path & Partner</Text>
+        <Text style={styles.title}>Path and Partner</Text>
         {authMode === "signup" && (
           <>
             <TextInput style={styles.input} placeholder="Name" value={fullName} onChangeText={setFullName} />
@@ -244,7 +244,7 @@ export default function App() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: "#f6f1e8" },
   content: { padding: 16, paddingBottom: 80 },
-  title: { fontSize: 28, margin: 16 },
+  title: { fontSize: 36, margin: 16, fontWeight: "700" },
   input: { backgroundColor: "white", borderRadius: 12, padding: 12, marginVertical: 6 },
   button: { backgroundColor: "#b4533a", borderRadius: 999, padding: 12, marginTop: 8, alignItems: "center" },
   buttonText: { color: "white" },

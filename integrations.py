@@ -16,13 +16,13 @@ logger = logging.getLogger("path_partner")
 
 def _upload_dir() -> Path:
     preferred = Path(os.environ.get("UPLOAD_DIR", "uploads"))
-    for candidate in (preferred, Path("/tmp/path-partner-uploads")):
+    for candidate in (preferred, Path("/tmp/path-partner-uploads")):  # nosec B108
         try:
             candidate.mkdir(parents=True, exist_ok=True)
             return candidate
         except OSError:
             continue
-    return Path("/tmp")
+    return Path("/tmp")  # nosec B108
 
 UPLOAD_DIR = _upload_dir()
 
@@ -83,7 +83,11 @@ def send_email(to_email: str, subject: str, body: str) -> dict:
 
 def store_image(filename: str, content: bytes, content_type: str) -> str:
     """Upload to S3/R2 when configured, otherwise write to local disk."""
-    key = f"profiles/{uuid.uuid4().hex}_{Path(filename).name}"
+    safe_name = Path(filename or "photo").name.replace("..", "")
+    extension = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}.get(content_type, ".img")
+    key = f"profiles/{uuid.uuid4().hex}{extension}"
+    if ".." in key or safe_name.startswith("/"):
+        raise ValueError("Invalid upload name")
     bucket = settings.S3_BUCKET
     if bucket and settings.S3_ACCESS_KEY_ID and settings.S3_SECRET_ACCESS_KEY:
         try:

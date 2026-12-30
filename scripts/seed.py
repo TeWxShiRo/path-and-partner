@@ -25,7 +25,8 @@ MEMBERS = [
 
 
 def upsert_user(session: Session, email: str, full_name: str, dob: date, admin: bool = False) -> User:
-    user = session.exec(select(User).where(User.email == email)).first()
+    from path_partner import find_user_by_email
+    user = find_user_by_email(session, email)
     if user is None:
         user = User(
             email=email,

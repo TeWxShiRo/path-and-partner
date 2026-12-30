@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, exploreDemo, getToken, login, setToken } from "./api.js";
+import { api, exploreDemo, getToken, login, logout, setToken } from "./api.js";
 
 const TABS = [
   ["discover", "Discover"],
@@ -51,7 +51,7 @@ export default function App() {
     <div className="shell">
       <header className="topbar">
         <div className="brand">Path & Partner</div>
-        <button className="btn secondary" onClick={() => { setToken(null); setMe(null); setAuthMode("login"); setTab("discover"); }}>Sign out</button>
+        <button className="btn secondary" onClick={() => { logout().finally(() => { setMe(null); setAuthMode("login"); setTab("discover"); }); }}>Sign out</button>
       </header>
       <main className="page">
         {error && <p className="error">{error}</p>}
@@ -107,6 +107,7 @@ function AuthScreen({ mode, setMode, onAuthed }) {
 
   return (
     <div className="hero">
+      <p className="brand-title">Path and Partner</p>
       <p className="muted">Values-based discovery, with a private couples hub.</p>
       <h1>Meet people for who they are, not just a photo.</h1>
       <form className="card" onSubmit={submit}>
@@ -123,6 +124,7 @@ function AuthScreen({ mode, setMode, onAuthed }) {
         <input value={email} onChange={(e) => setEmail(e.target.value)} required />
         <label>Password</label>
         <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+        {mode === "signup" && <p className="muted">Use at least 10 characters, with upper and lower case letters and a number.</p>}
         {error && <p className="error">{error}</p>}
         <div className="row" style={{ marginTop: "1rem" }}>
           <button className="btn clay" type="submit">{mode === "login" ? "Sign in" : "Sign up"}</button>

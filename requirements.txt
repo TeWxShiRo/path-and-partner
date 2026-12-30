@@ -6,7 +6,7 @@ PyJWT>=2.15
 cryptography>=49
 passlib[bcrypt]
 argon2-cffi
-pillow
+pillow==13.0.0
 python-multipart
 algoliasearch>=4,<5
 alembic

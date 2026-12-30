@@ -25,7 +25,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
-from path_partner import app, engine
+import path_partner
+from path_partner import engine
+
+app = path_partner.app
 import discovery  # noqa: F401
 import search
 import social  # noqa: F401

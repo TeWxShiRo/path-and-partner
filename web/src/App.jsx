@@ -1,6 +1,31 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, exploreDemo, login, logout, verifyTwoFactor } from "./api.js";
 
+function readTheme() {
+  try {
+    return localStorage.getItem("pp_theme") === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", theme === "light" ? "#F5E6E8" : "#1B1B2F");
+  try { localStorage.setItem("pp_theme", theme); } catch { /* ignore quota errors */ }
+}
+
+function ThemeToggle() {
+  const [theme, setTheme] = useState(readTheme);
+  useEffect(() => { applyTheme(theme); }, [theme]);
+  return (
+    <button className="btn secondary theme-toggle" type="button" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+      {theme === "dark" ? "Light look" : "Dark look"}
+    </button>
+  );
+}
+
 const TABS = [
   ["discover", "Discover"],
   ["matches", "Matches"],
@@ -30,6 +55,7 @@ export default function App() {
   }
 
   useEffect(() => {
+    applyTheme(readTheme());
     refreshMe();
     api("/config/public").then((cfg) => {
       if (cfg?.sentry_dsn) console.info("Sentry frontend DSN is set; add the browser SDK at deploy time.");
@@ -46,7 +72,10 @@ export default function App() {
     <div className="shell">
       <header className="topbar">
         <div className="brand">Path & Partner</div>
-        <button className="btn secondary" onClick={() => { logout().finally(() => { setMe(null); setAuthMode("login"); setTab("discover"); }); }}>Sign out</button>
+        <div className="row">
+          <ThemeToggle />
+          <button className="btn secondary" onClick={() => { logout().finally(() => { setMe(null); setAuthMode("login"); setTab("discover"); }); }}>Sign out</button>
+        </div>
       </header>
       <main className="page">
         {error && <p className="error">{error}</p>}
@@ -132,7 +161,10 @@ function AuthScreen({ mode, setMode, onAuthed }) {
 
   return (
     <div className="hero">
-      <p className="brand-title">Path and Partner</p>
+      <div className="brand-lockup">
+        <span className="brand-mark" aria-hidden="true"></span>
+        <p className="brand-title">Path and Partner</p>
+      </div>
       <p className="muted">Values-based discovery, with a private couples hub.</p>
       <h1>Meet people for who they are, not just a photo.</h1>
       <form className="card" onSubmit={submit}>
@@ -180,6 +212,7 @@ function AuthScreen({ mode, setMode, onAuthed }) {
           Explore demo
         </button>
         <p className="muted">Explore demo opens a seeded sample member so you can browse profiles, matches, chat, communities, and the couples hub.</p>
+        <ThemeToggle />
       </form>
     </div>
   );
@@ -383,7 +416,7 @@ function Matches({ setError, setTab }) {
       <label className="card"><input type="checkbox" checked={verifiedOnly} onChange={(e) => setVerifiedOnly(e.target.checked)} /> Verified matches only</label>
       {loading && <p className="muted">Loading matches…</p>}
       {matches.map((person) => (
-        <article className="card" key={person.public_id}>
+        <article className="card match" key={person.public_id}>
           <h3>{person.display_name}{person.verified ? " · Verified" : ""}</h3>
           <p>{person.bio}</p>
           <button className="btn secondary" onClick={() => setTab("chat")}>Message</button>

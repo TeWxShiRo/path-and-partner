@@ -17,7 +17,7 @@ Path and Partner keeps account, chat, and private hub data behind the app login.
 - Profile photos are served only to a signed-in member through `/media/photos/...`. The old `/uploads/...` path returns not found.
 - Database access uses SQLModel queries with bound values. Search text is not interpolated into SQL.
 - Profile, chat, health, and journal routes require the signed-in member. Chat is limited to matches and linked partners. Admin routes require an admin account.
-- Email, name, date of birth, health logs, and journal text are encrypted before they are stored. New values use the `enc:v1:` prefix and `FIELD_ENCRYPTION_KEY`, or `SECRET_KEY` when that field key is unset.
+- Email, name, date of birth, health logs, and journal text are encrypted before they are stored. New values use the `enc:v1:` prefix and `FIELD_ENCRYPTION_KEY`, or `SECRET_KEY` when that field key is unset. If `SECRET_KEY` is also unset outside production, the app stores a generated secret and uses that. There is no built-in fallback key.
 - Auth and admin actions are written to an audit log without passwords, tokens, or message text.
 - Secrets are read from the environment. Explore demo stays available, and on the published app it requires the Grok Bot signed-in viewer.
 - CI runs the test suite and Bandit.

@@ -6,6 +6,24 @@ from path_partner import Settings, User, engine, validate_runtime_settings
 from tests.conftest import auth_header, login, register_user
 
 
+def test_field_encryption_requires_configured_secret(monkeypatch):
+    from pathlib import Path
+    import security
+
+    source = Path("security.py").read_text()
+    assert "path-partner-dev-field-key" not in source
+    monkeypatch.delenv("FIELD_ENCRYPTION_KEY", raising=False)
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    try:
+        security.encrypt_text("private note")
+        assert False, "expected missing field key to fail"
+    except RuntimeError as exc:
+        assert "SECRET_KEY" in str(exc)
+    monkeypatch.setenv("SECRET_KEY", "unit-test-secret-key-please-change")
+    sealed = security.encrypt_text("private note")
+    assert security.decrypt_text(sealed) == "private note"
+
+
 def test_production_rejects_missing_or_default_secret():
     missing = Settings(ENVIRONMENT="production", SECRET_KEY="")
     try:

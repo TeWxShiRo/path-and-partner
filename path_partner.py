@@ -404,16 +404,18 @@ def jwt_secret() -> str:
     return secret
 
 def ensure_jwt_secret() -> None:
-    if (settings.SECRET_KEY or "").strip():
-        return
-    with Session(engine) as session:
-        row = session.get(AppSecret, "jwt") if AppSecret is not None else None
-        if row is None:
-            row = AppSecret(name="jwt", value=secrets.token_urlsafe(48))
-            session.add(row)
-            session.commit()
-            session.refresh(row)
-        settings.SECRET_KEY = row.value
+    secret = (settings.SECRET_KEY or os.environ.get("SECRET_KEY") or "").strip()
+    if not secret:
+        with Session(engine) as session:
+            row = session.get(AppSecret, "jwt") if AppSecret is not None else None
+            if row is None:
+                row = AppSecret(name="jwt", value=secrets.token_urlsafe(48))
+                session.add(row)
+                session.commit()
+                session.refresh(row)
+            secret = row.value
+    settings.SECRET_KEY = secret
+    os.environ["SECRET_KEY"] = secret
 
 def create_access_token(data: dict):
     from security import ACCESS_TOKEN_MINUTES
@@ -1323,6 +1325,7 @@ def web_service_worker():
     from fastapi.responses import FileResponse
     return FileResponse(_web_file("sw.js"), media_type="application/javascript")
 
+@app.get("/favicon.ico")
 @app.get("/icon-192.png")
 def web_icon_192():
     from fastapi.responses import FileResponse

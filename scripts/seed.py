@@ -118,7 +118,8 @@ def ensure_post(session: Session, community: Community, author: User, title: str
 
 
 def main() -> None:
-    SQLModel.metadata.create_all(engine)
+    from path_partner import ensure_schema
+    ensure_schema()
     with Session(engine) as session:
         users = {}
         for email, full_name, dob, display, bio, values, interests, intent, city in MEMBERS:

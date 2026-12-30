@@ -108,8 +108,18 @@ def password_needs_rehash(hashed: str) -> bool:
     return not hashed.startswith("$argon2")
 
 
+def _configured_secret(*names: str) -> Optional[str]:
+    for name in names:
+        raw = (os.environ.get(name) or "").strip()
+        if raw:
+            return raw
+    return None
+
+
 def _key_material(name: str, fallback: Optional[str] = None) -> bytes:
-    raw = os.environ.get(name) or fallback or os.environ.get("SECRET_KEY") or "path-partner-dev-field-key"
+    raw = _configured_secret(name) or ((fallback or "").strip() or None) or _configured_secret("SECRET_KEY")
+    if not raw:
+        raise RuntimeError("FIELD_ENCRYPTION_KEY or SECRET_KEY must be set before encrypting fields.")
     return hashlib.sha256(raw.encode()).digest()
 
 

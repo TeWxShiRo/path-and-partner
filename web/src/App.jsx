@@ -578,7 +578,10 @@ function Profile({ me, onSaved, setError, setNotice }) {
       <input type="file" accept="image/*" onChange={upload} />
       <div className="row" style={{ marginTop: 12 }}>
         <button className="btn clay">Save profile</button>
-        <button className="btn secondary" type="button" onClick={() => api("/verification/start", { method: "POST" }).then(() => setStatus("pending"))}>
+        <button className="btn secondary" type="button" onClick={() => api("/verification/start", { method: "POST" }).then((result) => {
+          setStatus(result.status || "pending");
+          if (result.hosted_flow_url) window.open(result.hosted_flow_url, "_blank", "noopener");
+        })}>
           Start verification
         </button>
       </div>

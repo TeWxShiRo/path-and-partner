@@ -167,6 +167,9 @@ def require_adult(user: User) -> int:
     age = age_years(user.date_of_birth)
     if age < MIN_ADULT_AGE:
         raise HTTPException(status_code=403, detail="Discovery is limited to adults 18+")
+    from path_partner import settings
+    if settings.DISCOVERY_REQUIRE_VERIFICATION and user.verification_status != "verified":
+        raise HTTPException(status_code=403, detail="Identity verification is required for discovery")
     return age
 
 

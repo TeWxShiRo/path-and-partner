@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7
     DATABASE_URL: str = "sqlite:///./path_partner.db"
     CORS_ORIGINS: str = "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:8000,http://localhost:8000"
-    ALGOLIA_APP_ID: Optional[str] = None
+    ALGOLIA_APP_ID: Optional[str] = "II1D9M225U"
     ALGOLIA_ADMIN_API_KEY: Optional[str] = None
     ALGOLIA_SEARCH_API_KEY: Optional[str] = None
     ALGOLIA_INDEX_PREFIX: str = ""
@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     IMAGE_MODERATION_PROVIDER: Optional[str] = None
     IMAGE_MODERATION_API_KEY: Optional[str] = None
     IDENTITY_PROVIDER: str = "manual"
+    PERSONA_API_KEY: Optional[str] = None
+    PERSONA_TEMPLATE_ID: Optional[str] = None
+    PERSONA_WEBHOOK_SECRET: Optional[str] = None
+    PERSONA_ENVIRONMENT: str = "sandbox"
+    DISCOVERY_REQUIRE_VERIFICATION: bool = False
     ADMIN_EMAIL: Optional[str] = None
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -761,6 +766,14 @@ def public_config():
     return {
         "sentry_dsn": settings.SENTRY_DSN_FRONTEND,
         "environment": settings.ENVIRONMENT,
+        "integrations": {
+            "algolia": bool(settings.ALGOLIA_ADMIN_API_KEY and settings.ALGOLIA_SEARCH_API_KEY),
+            "openai_moderation": bool(settings.OPENAI_API_KEY),
+            "anthropic": bool(settings.ANTHROPIC_API_KEY),
+            "resend": bool(settings.RESEND_API_KEY),
+            "sentry": bool(settings.SENTRY_DSN),
+            "persona_sandbox": bool((settings.PERSONA_API_KEY or "").startswith("persona_sandbox") and settings.PERSONA_TEMPLATE_ID),
+        },
     }
 
 # ====================== ROOT ======================

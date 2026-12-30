@@ -3,7 +3,9 @@
 from datetime import datetime
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+import json
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field as PydanticField
 from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, Session, SQLModel, select
@@ -57,6 +59,17 @@ class Report(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
     resolved_at: Optional[datetime] = None
     resolver_id: Optional[int] = None
+
+
+class PushToken(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    token: str = Field(index=True)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class PushTokenCreate(BaseModel):
+    token: str
 
 
 class CommunityPost(SQLModel, table=True):
@@ -454,23 +467,74 @@ async def upload_profile_photo(
     return {"photo_url": url, "moderation": image_result}
 
 
+@router.post("/notifications/token")
+def register_push_token(
+    payload: PushTokenCreate,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    existing = session.exec(select(PushToken).where(PushToken.token == payload.token)).first()
+    if existing is None:
+        session.add(PushToken(user_id=current_user.id, token=payload.token))
+        session.commit()
+    return {"ok": True}
+
+
 @router.get("/verification/status")
 def verification_status(current_user: User = Depends(get_current_user)):
     provider = get_identity_provider()
     return {
         "status": current_user.verification_status,
         "provider": provider.name,
+        "discovery_requires_verification": __import__("path_partner").settings.DISCOVERY_REQUIRE_VERIFICATION,
     }
 
 
 @router.post("/verification/start")
 def start_verification(current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
     provider = get_identity_provider()
-    result = provider.start(current_user.public_id)
+    try:
+        result = provider.start(current_user.public_id)
+    except Exception:
+        result = {
+            "provider": "manual",
+            "status": "pending",
+            "detail": "Verification provider unavailable; manual review remains available.",
+        }
     current_user.verification_status = "pending"
     session.add(current_user)
     session.commit()
     return result
+
+
+@router.post("/verification/webhook")
+async def verification_webhook(request: Request, session: Session = Depends(get_session)):
+    from fastapi import Request
+    from integrations import verify_persona_signature
+    raw = await request.body()
+    signature = request.headers.get("Persona-Signature", "")
+    if not verify_persona_signature(raw, signature):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    payload = json.loads(raw.decode() or "{}")
+    attributes = (((payload.get("data") or {}).get("attributes") or {}))
+    status_value = (attributes.get("status") or "").lower()
+    reference = attributes.get("reference-id") or attributes.get("reference_id")
+    if not reference:
+        included = payload.get("included") or []
+        for item in included:
+            reference = ((item.get("attributes") or {}).get("reference-id")) or reference
+    user = session.exec(select(User).where(User.public_id == reference)).first() if reference else None
+    if user is None:
+        return {"ok": True, "matched": False}
+    if status_value in {"approved", "completed", "passed"}:
+        user.verification_status = "verified"
+    elif status_value in {"declined", "failed", "expired"}:
+        user.verification_status = "rejected"
+    else:
+        user.verification_status = "pending"
+    session.add(user)
+    session.commit()
+    return {"ok": True, "status": user.verification_status}
 
 
 @router.post("/admin/verification/{public_id}")

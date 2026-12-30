@@ -1,4 +1,4 @@
-"""Load sample adults, communities, posts, and a match for local demo use."""
+"""Load sample adults, communities, posts, a match, and a chat for local demo use."""
 
 import sys
 from datetime import date
@@ -6,10 +6,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-
 from sqlmodel import Session, SQLModel, select
 
-from path_partner import User, engine, get_password_hash, new_public_id
+from path_partner import ChatMessage, RelationshipCheckIn, User, engine, get_password_hash, new_public_id
 from discovery import Community, CommunityMembership, DiscoveryProfile
 from social import CommunityPost, Like, Match
 
@@ -20,6 +19,9 @@ MEMBERS = [
     ("blair@example.com", "Blair Chen", date(1992, 8, 2), "Blair", "Community gardens and jazz nights.", ["family", "curiosity"], ["gardening", "jazz"], "dating", "ann_arbor_mi"),
     ("casey@example.com", "Casey Okonkwo", date(1990, 11, 21), "Casey", "Board games, baking, and slow Sundays.", ["kindness", "growth"], ["baking", "games"], "friendship", "detroit_mi"),
     ("devon@example.com", "Devon Patel", date(1988, 1, 9), "Devon", "Cycling the river path after work.", ["honesty", "adventure"], ["cycling", "hiking"], "long_term", "chicago_il"),
+    ("eden@example.com", "Eden Walsh", date(1993, 5, 18), "Eden", "Choir practice, soup nights, and handwritten notes.", ["faith", "kindness"], ["singing", "cooking"], "long_term", "ann_arbor_mi"),
+    ("farah@example.com", "Farah Haddad", date(1991, 9, 4), "Farah", "Museum afternoons and neighborhood walks.", ["curiosity", "growth"], ["art", "walking"], "dating", "detroit_mi"),
+    ("gio@example.com", "Gio Alvarez", date(1989, 12, 1), "Gio", "Pickup soccer and Sunday breakfast.", ["family", "honesty"], ["soccer", "cooking"], "friendship", "chicago_il"),
     ("admin@example.com", "Admin", date(1985, 6, 1), "Admin", "Care for the community.", ["care", "honesty"], ["moderation"], "community", "ann_arbor_mi"),
 ]
 
@@ -66,6 +68,55 @@ def upsert_profile(session: Session, user: User, display_name, bio, values, inte
     session.commit()
 
 
+def ensure_community(session: Session, name: str, description: str, owner: User, members: list[User], city_id: str, topics: list[str]) -> Community:
+    community = session.exec(select(Community).where(Community.name == name)).first()
+    if community is None:
+        community = Community(
+            public_id=new_public_id(),
+            name=name,
+            description=description,
+            values=["growth", "community"],
+            topics=topics,
+            category="community",
+            city_id=city_id,
+            owner_id=owner.id,
+            member_count=1,
+        )
+        session.add(community)
+        session.commit()
+        session.refresh(community)
+        session.add(CommunityMembership(user_id=owner.id, community_id=community.id, role="owner"))
+        session.commit()
+    for member in members:
+        existing = session.exec(
+            select(CommunityMembership).where(
+                CommunityMembership.user_id == member.id,
+                CommunityMembership.community_id == community.id,
+            )
+        ).first()
+        if existing is None:
+            session.add(CommunityMembership(user_id=member.id, community_id=community.id, role="member"))
+            community.member_count = (community.member_count or 1) + 1
+            session.add(community)
+            session.commit()
+    return community
+
+
+def ensure_post(session: Session, community: Community, author: User, title: str, body: str) -> None:
+    existing = session.exec(
+        select(CommunityPost).where(CommunityPost.community_id == community.id, CommunityPost.title == title)
+    ).first()
+    if existing is None:
+        session.add(CommunityPost(
+            public_id=new_public_id(),
+            community_id=community.id,
+            author_id=author.id,
+            title=title,
+            body=body,
+        ))
+        session.commit()
+
+
 def main() -> None:
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
@@ -81,32 +132,27 @@ def main() -> None:
                 session.commit()
             users[email] = user
 
-        community = session.exec(select(Community).where(Community.name == "Ann Arbor Mindful Hikers")).first()
-        if community is None:
-            community = Community(
-                public_id=new_public_id(),
-                name="Ann Arbor Mindful Hikers",
-                description="Weekend walks and easy conversation.",
-                values=["growth", "community"],
-                topics=["hiking"],
-                category="outdoors",
-                city_id="ann_arbor_mi",
-                owner_id=users["alex@example.com"].id,
-                member_count=2,
-            )
-            session.add(community)
-            session.commit()
-            session.refresh(community)
-            session.add(CommunityMembership(user_id=users["alex@example.com"].id, community_id=community.id, role="owner"))
-            session.add(CommunityMembership(user_id=users["blair@example.com"].id, community_id=community.id, role="member"))
-            session.add(CommunityPost(
-                public_id=new_public_id(),
-                community_id=community.id,
-                author_id=users["alex@example.com"].id,
-                title="Saturday river loop",
-                body="Meet at 9am for a beginner-friendly walk.",
-            ))
-            session.commit()
+        hikers = ensure_community(
+            session,
+            "Ann Arbor Mindful Hikers",
+            "Weekend walks and easy conversation.",
+            users["alex@example.com"],
+            [users["blair@example.com"], users["eden@example.com"]],
+            "ann_arbor_mi",
+            ["hiking"],
+        )
+        table = ensure_community(
+            session,
+            "Sunday Table",
+            "Shared meals for people who like to cook and listen.",
+            users["eden@example.com"],
+            [users["alex@example.com"], users["casey@example.com"]],
+            "ann_arbor_mi",
+            ["cooking"],
+        )
+        ensure_post(session, hikers, users["alex@example.com"], "Saturday river loop", "Meet at 9am for a beginner-friendly walk.")
+        ensure_post(session, hikers, users["blair@example.com"], "After-walk tea", "If the weather holds, we can sit by the garden beds.")
+        ensure_post(session, table, users["eden@example.com"], "Soup swap", "Bring a pot and a story. Extra bowls welcome.")
 
         alex = users["alex@example.com"]
         blair = users["blair@example.com"]
@@ -115,6 +161,13 @@ def main() -> None:
             session.add(Like(sender_id=blair.id, receiver_id=alex.id))
             low, high = (alex.id, blair.id) if alex.id < blair.id else (blair.id, alex.id)
             session.add(Match(user_low_id=low, user_high_id=high))
+            session.commit()
+        if session.exec(select(ChatMessage).where(ChatMessage.content == "Want to join Saturday's river loop?")).first() is None:
+            session.add(ChatMessage(sender_id=alex.id, recipient_id=blair.id, content="Want to join Saturday's river loop?"))
+            session.add(ChatMessage(sender_id=blair.id, recipient_id=alex.id, content="Yes. I'll bring tea for after."))
+            session.commit()
+        if session.exec(select(RelationshipCheckIn).where(RelationshipCheckIn.content == "Grateful for a slow morning and an honest talk.")).first() is None:
+            session.add(RelationshipCheckIn(user_id=alex.id, content="Grateful for a slow morning and an honest talk.", type="gratitude"))
             session.commit()
 
     print("Seeded demo users. Password for every account: password123")

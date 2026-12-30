@@ -20,17 +20,15 @@ pip install -r requirements.txt
 cp .env.example .env
 alembic upgrade head
 python scripts/seed.py
+cd web && npm install && npm run build && cd ..
 uvicorn path_partner:app --reload
 ```
 
-In a second terminal:
-```bash
-cd web
-npm install
-npm run dev
-```
+Open http://127.0.0.1:8000. For frontend hot reload, run `npm run dev` in `web/` and open http://127.0.0.1:5173.
 
-Open http://127.0.0.1:5173. Demo accounts use password `password123`:
+The web client is an installable PWA. If the database is empty outside tests, the API seeds sample members, communities, posts, a match, and a chat.
+
+Demo accounts use password `password123`:
 - `alex@example.com`
 - `blair@example.com`
 - `admin@example.com`

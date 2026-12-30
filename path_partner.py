@@ -89,8 +89,15 @@ def new_public_id() -> str:
     return str(uuid.uuid4())
 
 # ====================== DATABASE ======================
+def normalize_database_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://"):]
+    return url
+
 engine = create_engine(
-    settings.DATABASE_URL,
+    normalize_database_url(settings.DATABASE_URL),
     echo=False,
     connect_args={"check_same_thread": False} if settings.DATABASE_URL.startswith("sqlite") else {},
 )
@@ -367,6 +374,12 @@ async def lifespan(app: FastAPI):
     configure_search_indexes()
     with Session(engine) as session:
         process_search_outbox(session)
+    if settings.ENVIRONMENT.strip().lower() != "test":
+        from sqlmodel import select
+        with Session(engine) as session:
+            if session.exec(select(User)).first() is None:
+                from scripts.seed import main as seed_demo
+                seed_demo()
     yield
 
 app = FastAPI(
@@ -730,7 +743,7 @@ def public_config():
     }
 
 # ====================== ROOT ======================
-@app.get("/")
+@app.get("/api")
 def root():
     return {
         "app": "Path & Partner",
@@ -756,7 +769,7 @@ _uploads.mkdir(exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(_uploads)), name="uploads")
 _web_dist = Path("web/dist")
 if _web_dist.exists():
-    app.mount("/app", StaticFiles(directory=str(_web_dist), html=True), name="web")
+    app.mount("/", StaticFiles(directory=str(_web_dist), html=True), name="web")
 
 if __name__ == "__main__":
     import uvicorn

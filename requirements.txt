@@ -10,4 +10,5 @@ alembic
 httpx
 sentry-sdk
 boto3
+psycopg[binary]
 pytest

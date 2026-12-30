@@ -1,11 +1,7 @@
 # path_partner.py
-# Path & Partner — Complete single-file FastAPI backend starter
-# Unified hub: Relationship logistics (short-to-long distance) + Spiritual practice layer
-# + XR/AR/VR/MR session metadata + Health/computing tech hooks + Text/Voice/Video chat stubs
-# + Cryptocurrency wallets/trading skeleton
-# Platforms supported via this API: Mobile (iOS/Android), Web (PWA), Desktop (Windows/Linux/Mac)
+# Path & Partner — FastAPI backend
+# Couples hub plus opt-in discovery, communities, and search.
 # Python 3.11+ | Run: uvicorn path_partner:app --reload
-# Dependencies: fastapi uvicorn[standard] sqlmodel pydantic-settings python-jose[cryptography] passlib[bcrypt] python-multipart
 
 from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Body, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,22 +11,31 @@ from pydantic import BaseModel, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from passlib.context import CryptContext
 from jose import JWTError, jwt
-from typing import Optional, List
-from datetime import datetime, timedelta, timezone
+from typing import Optional, List, Dict
+from datetime import datetime, date, timedelta, timezone
 from contextlib import asynccontextmanager
 import json
 import sys
 import types
+import uuid
+
+DEV_SECRET_KEY = "change-this-to-a-long-random-string-in-production"
 
 # ====================== CONFIG ======================
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Path & Partner"
-    SECRET_KEY: str = "change-this-to-a-long-random-string-in-production"
+    ENVIRONMENT: str = "development"
+    SECRET_KEY: str = DEV_SECRET_KEY
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7
     DATABASE_URL: str = "sqlite:///./path_partner.db"
+    CORS_ORIGINS: str = "*"
+    ALGOLIA_APP_ID: Optional[str] = None
+    ALGOLIA_ADMIN_API_KEY: Optional[str] = None
+    ALGOLIA_SEARCH_API_KEY: Optional[str] = None
+    ALGOLIA_INDEX_PREFIX: str = ""
 
-    model_config = SettingsConfigDict(env_file=".env")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -46,8 +51,31 @@ def ensure_utc(value: Optional[datetime]) -> Optional[datetime]:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
 
+def is_production() -> bool:
+    return settings.ENVIRONMENT.strip().lower() in {"production", "prod"}
+
+def validate_runtime_settings(cfg: Optional[Settings] = None) -> None:
+    """Fail loudly when production is missing a real JWT secret."""
+    cfg = cfg or settings
+    env = cfg.ENVIRONMENT.strip().lower()
+    if env not in {"production", "prod"}:
+        return
+    secret = (cfg.SECRET_KEY or "").strip()
+    if not secret or secret == DEV_SECRET_KEY:
+        raise RuntimeError(
+            "SECRET_KEY must be set to a strong unique value in production; "
+            "the development default is not allowed."
+        )
+
+def new_public_id() -> str:
+    return str(uuid.uuid4())
+
 # ====================== DATABASE ======================
-engine = create_engine(settings.DATABASE_URL, echo=False)
+engine = create_engine(
+    settings.DATABASE_URL,
+    echo=False,
+    connect_args={"check_same_thread": False} if settings.DATABASE_URL.startswith("sqlite") else {},
+)
 
 def get_session():
     with Session(engine) as session:
@@ -72,9 +100,11 @@ if _MODEL_REGISTRY in sys.modules:
 else:
     class User(SQLModel, table=True):
         id: Optional[int] = Field(default=None, primary_key=True)
+        public_id: str = Field(default_factory=new_public_id, unique=True, index=True)
         email: str = Field(unique=True, index=True)
         hashed_password: str
         full_name: Optional[str] = None
+        date_of_birth: Optional[date] = None
         is_active: bool = True
         partner_id: Optional[int] = Field(default=None, foreign_key="user.id")
         created_at: datetime = Field(default_factory=utcnow)
@@ -138,6 +168,7 @@ else:
     class ChatMessage(SQLModel, table=True):
         id: Optional[int] = Field(default=None, primary_key=True)
         sender_id: int = Field(foreign_key="user.id")
+        recipient_id: Optional[int] = Field(default=None, foreign_key="user.id", index=True)
         content: str
         message_type: str = "text"  # text, voice_note, video_link, xr_invite
         created_at: datetime = Field(default_factory=utcnow)
@@ -158,6 +189,11 @@ class RegisterRequest(BaseModel):
     email: str
     password: str
     full_name: Optional[str] = None
+    date_of_birth: Optional[date] = None
+
+class AccountUpdate(BaseModel):
+    full_name: Optional[str] = None
+    date_of_birth: Optional[date] = None
 
 class RelationshipCheckInCreate(BaseModel):
     partner_id: Optional[int] = None
@@ -210,6 +246,7 @@ class HealthLogCreate(BaseModel):
 class ChatMessageCreate(BaseModel):
     content: str
     message_type: str = "text"
+    recipient_id: Optional[int] = None
 
 # ====================== AUTH HELPERS ======================
 def verify_password(plain_password, hashed_password):
@@ -224,40 +261,99 @@ def create_access_token(data: dict):
     to_encode.update({"exp": expire})
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
+def user_from_token(token: str, session: Session) -> Optional[User]:
+    try:
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        email: str = payload.get("sub")
+        if email is None:
+            return None
+    except JWTError:
+        return None
+    user = session.exec(select(User).where(User.email == email)).first()
+    if user is None or not user.is_active:
+        return None
+    return user
+
 async def get_current_user(token: str = Depends(oauth2_scheme), session: Session = Depends(get_session)):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        email: str = payload.get("sub")
-        if email is None:
-            raise credentials_exception
-    except JWTError:
-        raise credentials_exception
-    user = session.exec(select(User).where(User.email == email)).first()
+    user = user_from_token(token, session)
     if user is None:
         raise credentials_exception
     return user
 
+def age_years(dob: date, today: Optional[date] = None) -> int:
+    today = today or date.today()
+    years = today.year - dob.year
+    if (today.month, today.day) < (dob.month, dob.day):
+        years -= 1
+    return years
+
+def ensure_sqlite_columns() -> None:
+    """Add new columns on existing SQLite prototype databases."""
+    if not settings.DATABASE_URL.startswith("sqlite"):
+        return
+    statements = {
+        "user": [
+            ("public_id", "ALTER TABLE user ADD COLUMN public_id VARCHAR"),
+            ("date_of_birth", "ALTER TABLE user ADD COLUMN date_of_birth DATE"),
+        ],
+        "chatmessage": [
+            ("recipient_id", "ALTER TABLE chatmessage ADD COLUMN recipient_id INTEGER"),
+        ],
+    }
+    with engine.begin() as conn:
+        for table, cols in statements.items():
+            existing = {
+                row[1]
+                for row in conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()
+            }
+            if not existing:
+                continue
+            for name, sql in cols:
+                if name not in existing:
+                    conn.exec_driver_sql(sql)
+        if "user" in {
+            row[0]
+            for row in conn.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }:
+            rows = conn.exec_driver_sql(
+                "SELECT id FROM user WHERE public_id IS NULL OR public_id = ''"
+            ).fetchall()
+            for (user_id,) in rows:
+                conn.exec_driver_sql(
+                    "UPDATE user SET public_id = ? WHERE id = ?",
+                    (new_public_id(), user_id),
+                )
+
 # ====================== APP ======================
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_runtime_settings()
     SQLModel.metadata.create_all(engine)
+    ensure_sqlite_columns()
+    from search import configure_search_indexes, process_search_outbox
+    configure_search_indexes()
+    with Session(engine) as session:
+        process_search_outbox(session)
     yield
 
 app = FastAPI(
     title="Path & Partner",
-    description="Single hub for structured short-to-long-distance relationships with spiritual dimension (Ifá/energy layer), XR/AR/VR/MR assets, health & computing tech support, voice/video/text chat, and crypto wallets/trading. Multi-platform API for mobile, web, and desktop (Windows/Linux/Mac).",
-    version="0.2.0",
+    description="Couples hub plus opt-in values-based discovery, communities, and search.",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
+_cors_origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins or ["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -272,28 +368,80 @@ def register(
     full_name: Optional[str] = Query(default=None),
     session: Session = Depends(get_session),
 ):
+    date_of_birth = None
     if payload is not None:
         email = payload.email
         password = payload.password
         full_name = payload.full_name
+        date_of_birth = payload.date_of_birth
     if not email or not password:
         raise HTTPException(status_code=422, detail="email and password are required")
     existing = session.exec(select(User).where(User.email == email)).first()
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
-    user = User(email=email, hashed_password=get_password_hash(password), full_name=full_name)
+    user = User(
+        email=email,
+        hashed_password=get_password_hash(password),
+        full_name=full_name,
+        date_of_birth=date_of_birth,
+        public_id=new_public_id(),
+    )
     session.add(user)
     session.commit()
     session.refresh(user)
-    return {"id": user.id, "email": user.email}
+    return {"id": user.id, "email": user.email, "public_id": user.public_id}
 
 @app.post("/auth/token")
 def login(form_data: OAuth2PasswordRequestForm = Depends(), session: Session = Depends(get_session)):
     user = session.exec(select(User).where(User.email == form_data.username)).first()
     if not user or not verify_password(form_data.password, user.hashed_password):
         raise HTTPException(status_code=400, detail="Incorrect email or password")
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Inactive user")
     access_token = create_access_token(data={"sub": user.email})
     return {"access_token": access_token, "token_type": "bearer"}
+
+@app.get("/auth/me")
+def read_me(current_user: User = Depends(get_current_user)):
+    return {
+        "id": current_user.id,
+        "public_id": current_user.public_id,
+        "email": current_user.email,
+        "full_name": current_user.full_name,
+        "date_of_birth": current_user.date_of_birth.isoformat() if current_user.date_of_birth else None,
+        "is_active": current_user.is_active,
+        "partner_id": current_user.partner_id,
+    }
+
+@app.put("/auth/me")
+def update_me(
+    payload: AccountUpdate,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    if payload.full_name is not None:
+        current_user.full_name = payload.full_name
+    if payload.date_of_birth is not None:
+        current_user.date_of_birth = payload.date_of_birth
+    session.add(current_user)
+    session.commit()
+    session.refresh(current_user)
+    from search import enqueue_search_change, process_search_outbox
+    enqueue_search_change(session, "member", current_user.public_id)
+    session.commit()
+    process_search_outbox(session)
+    return read_me(current_user)
+
+@app.post("/auth/deactivate")
+def deactivate_me(current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+    current_user.is_active = False
+    session.add(current_user)
+    session.commit()
+    from search import enqueue_search_change, process_search_outbox
+    enqueue_search_change(session, "member", current_user.public_id)
+    session.commit()
+    process_search_outbox(session)
+    return {"ok": True, "is_active": False}
 
 # ====================== RELATIONSHIP ROUTES ======================
 @app.post("/relationships/checkins")
@@ -375,50 +523,145 @@ def list_health(current_user: User = Depends(get_current_user), session: Session
 # ====================== CHAT (WebSocket + persistence) ======================
 class ConnectionManager:
     def __init__(self):
-        self.active_connections: List[WebSocket] = []
+        self.active_connections: Dict[int, List[WebSocket]] = {}
 
-    async def connect(self, websocket: WebSocket):
+    async def connect(self, user_id: int, websocket: WebSocket):
         await websocket.accept()
-        self.active_connections.append(websocket)
+        self.active_connections.setdefault(user_id, []).append(websocket)
 
-    def disconnect(self, websocket: WebSocket):
-        if websocket in self.active_connections:
-            self.active_connections.remove(websocket)
+    def disconnect(self, user_id: int, websocket: WebSocket):
+        sockets = self.active_connections.get(user_id, [])
+        if websocket in sockets:
+            sockets.remove(websocket)
+        if not sockets and user_id in self.active_connections:
+            del self.active_connections[user_id]
 
-    async def broadcast(self, message: str):
-        for connection in self.active_connections:
-            await connection.send_text(message)
+    async def send_to_participants(self, participant_ids: List[int], message: str):
+        for user_id in participant_ids:
+            for connection in list(self.active_connections.get(user_id, [])):
+                await connection.send_text(message)
 
 manager = ConnectionManager()
 
+def resolve_chat_recipient(session: Session, sender: User, recipient_id: Optional[int]) -> User:
+    target_id = recipient_id if recipient_id is not None else sender.partner_id
+    if target_id is None:
+        raise HTTPException(status_code=422, detail="recipient_id is required")
+    if target_id == sender.id:
+        raise HTTPException(status_code=400, detail="Cannot message yourself")
+    recipient = session.get(User, target_id)
+    if recipient is None or not recipient.is_active:
+        raise HTTPException(status_code=404, detail="Recipient not found")
+    from discovery import blocked_user_ids
+    if recipient.id in blocked_user_ids(session, sender.id):
+        raise HTTPException(status_code=403, detail="Cannot message this user")
+    return recipient
+
 @app.websocket("/ws/chat")
-async def websocket_endpoint(websocket: WebSocket):
-    await manager.connect(websocket)
+async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(default=None)):
+    if not token:
+        await websocket.close(code=4401)
+        return
+    with Session(engine) as session:
+        user = user_from_token(token, session)
+        if user is None:
+            await websocket.close(code=4401)
+            return
+        user_id = user.id
+    await manager.connect(user_id, websocket)
     try:
         while True:
             data = await websocket.receive_text()
-            # In production: parse JSON, save to ChatMessage, associate with authenticated user
-            await manager.broadcast(data)
+            try:
+                payload = json.loads(data)
+            except json.JSONDecodeError:
+                await websocket.send_text(json.dumps({"error": "Messages must be JSON"}))
+                continue
+            content = (payload.get("content") or "").strip()
+            recipient_id = payload.get("recipient_id")
+            message_type = payload.get("message_type") or "text"
+            if not content:
+                await websocket.send_text(json.dumps({"error": "content is required"}))
+                continue
+            with Session(engine) as session:
+                sender = session.get(User, user_id)
+                if sender is None or not sender.is_active:
+                    await websocket.close(code=4401)
+                    return
+                try:
+                    recipient = resolve_chat_recipient(session, sender, recipient_id)
+                except HTTPException as exc:
+                    await websocket.send_text(json.dumps({"error": exc.detail}))
+                    continue
+                msg = ChatMessage(
+                    sender_id=sender.id,
+                    recipient_id=recipient.id,
+                    content=content,
+                    message_type=message_type,
+                )
+                session.add(msg)
+                session.commit()
+                session.refresh(msg)
+                outbound = json.dumps({
+                    "id": msg.id,
+                    "sender_id": msg.sender_id,
+                    "recipient_id": msg.recipient_id,
+                    "content": msg.content,
+                    "message_type": msg.message_type,
+                    "created_at": msg.created_at.isoformat(),
+                })
+                participants = [sender.id, recipient.id]
+            await manager.send_to_participants(participants, outbound)
     except WebSocketDisconnect:
-        manager.disconnect(websocket)
+        manager.disconnect(user_id, websocket)
 
 @app.post("/chat/messages")
 def save_message(payload: ChatMessageCreate, current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
-    msg = ChatMessage(**payload.model_dump(), sender_id=current_user.id)
+    recipient = resolve_chat_recipient(session, current_user, payload.recipient_id)
+    msg = ChatMessage(
+        sender_id=current_user.id,
+        recipient_id=recipient.id,
+        content=payload.content,
+        message_type=payload.message_type,
+    )
     session.add(msg)
     session.commit()
     session.refresh(msg)
     return msg
+
+@app.get("/chat/messages")
+def list_messages(
+    with_user_id: int,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    rows = session.exec(
+        select(ChatMessage).where(
+            (
+                (ChatMessage.sender_id == current_user.id) & (ChatMessage.recipient_id == with_user_id)
+            )
+            | (
+                (ChatMessage.sender_id == with_user_id) & (ChatMessage.recipient_id == current_user.id)
+            )
+        )
+    ).all()
+    return rows
 
 # ====================== ROOT ======================
 @app.get("/")
 def root():
     return {
         "app": "Path & Partner",
-        "description": "Relationship + Spiritual + XR + Health + Chat + Crypto hub",
+        "description": "Relationship hub with opt-in discovery, communities, and search",
         "platforms": ["mobile", "web", "desktop-windows", "desktop-linux", "desktop-mac"],
         "docs": "/docs"
     }
+
+from discovery import router as discovery_router  # noqa: E402
+from search import router as search_router  # noqa: E402
+
+app.include_router(discovery_router)
+app.include_router(search_router)
 
 if __name__ == "__main__":
     import uvicorn

@@ -24,12 +24,15 @@ def test_refresh_rotates_and_logout_revokes(client):
     login = client.post("/auth/token", data={"username": "rotate@example.com", "password": "Password123"})
     assert login.status_code == 200
     refresh = login.json()["refresh_token"]
-    rotated = client.post("/auth/refresh", json={"refresh_token": refresh})
+    csrf = client.cookies.get("pp_csrf")
+    rotated = client.post("/auth/refresh", json={"refresh_token": refresh}, headers={"X-CSRF-Token": csrf} if csrf else {})
     assert rotated.status_code == 200
-    reused = client.post("/auth/refresh", json={"refresh_token": refresh})
+    csrf = client.cookies.get("pp_csrf")
+    headers = {"X-CSRF-Token": csrf} if csrf else {}
+    reused = client.post("/auth/refresh", json={"refresh_token": refresh}, headers=headers)
     assert reused.status_code == 401
-    client.post("/auth/logout", json={"refresh_token": rotated.json()["refresh_token"]})
-    after = client.post("/auth/refresh", json={"refresh_token": rotated.json()["refresh_token"]})
+    client.post("/auth/logout", json={"refresh_token": rotated.json()["refresh_token"]}, headers=headers)
+    after = client.post("/auth/refresh", json={"refresh_token": rotated.json()["refresh_token"]}, headers=headers)
     assert after.status_code == 401
 
 

@@ -53,13 +53,18 @@ def register_user(client, email, password="Password123", full_name="Test User", 
     payload = {"email": email, "password": password, "full_name": full_name}
     if date_of_birth:
         payload["date_of_birth"] = date_of_birth
-    response = client.post("/auth/register", json=payload)
+    response = client.post("/auth/register", json=payload, headers=_csrf_headers(client))
     assert response.status_code == 200, response.text
     return response.json()
 
 
+def _csrf_headers(client):
+    token = client.cookies.get("pp_csrf")
+    return {"X-CSRF-Token": token} if token else {}
+
+
 def login(client, email, password="Password123"):
-    response = client.post("/auth/token", data={"username": email, "password": password})
+    response = client.post("/auth/token", data={"username": email, "password": password}, headers=_csrf_headers(client))
     return response
 
 

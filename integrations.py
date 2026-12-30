@@ -110,7 +110,7 @@ def store_image(filename: str, content: bytes, content_type: str) -> str:
     upload_dir = _upload_dir()
     path = upload_dir / Path(key).name
     path.write_bytes(content)
-    return f"/uploads/{path.name}"
+    return f"/media/photos/{path.name}"
 
 
 class ImageModerator(Protocol):

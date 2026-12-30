@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, exploreDemo, getToken, login, logout, setToken } from "./api.js";
+import { api, exploreDemo, login, logout } from "./api.js";
 
 const TABS = [
   ["discover", "Discover"],
@@ -22,14 +22,9 @@ export default function App() {
   const [authMode, setAuthMode] = useState("login");
 
   async function refreshMe() {
-    if (!getToken()) {
-      setMe(null);
-      return;
-    }
     try {
       setMe(await api("/auth/me"));
     } catch {
-      setToken(null);
       setMe(null);
     }
   }

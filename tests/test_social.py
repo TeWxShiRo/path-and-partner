@@ -138,4 +138,4 @@ def test_integrations_degrade_without_keys(client):
     assert get_image_moderator().moderate("/tmp/x.jpg")["provider"] == "noop"
     assert send_email("a@example.com", "Hi", "Body")["provider"] == "console"
     url = store_image("avatar.jpg", b"fake-image", "image/jpeg")
-    assert url.startswith("/uploads/")
+    assert url.startswith("/media/photos/")

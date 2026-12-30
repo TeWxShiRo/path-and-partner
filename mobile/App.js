@@ -4,6 +4,7 @@ import {
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import * as Notifications from "expo-notifications";
+import * as SecureStore from "expo-secure-store";
 
 const API = process.env.EXPO_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
@@ -73,6 +74,8 @@ export default function App() {
       });
       const data = await readBody(response);
       if (!response.ok) throw new Error(errorMessage(data, response));
+      await SecureStore.setItemAsync("pp_token", data.access_token);
+      if (data.refresh_token) await SecureStore.setItemAsync("pp_refresh", data.refresh_token);
       setToken(data.access_token);
       setMe(await api("/auth/me", { token: data.access_token }));
     } catch (err) {
@@ -96,12 +99,20 @@ export default function App() {
       const response = await fetch(`${API}/api/auth/demo`, { method: "POST" });
       const data = await readBody(response);
       if (!response.ok) throw new Error(errorMessage(data, response));
+      await SecureStore.setItemAsync("pp_token", data.access_token);
+      if (data.refresh_token) await SecureStore.setItemAsync("pp_refresh", data.refresh_token);
       setToken(data.access_token);
       setMe(await api("/auth/me", { token: data.access_token }));
     } catch (err) {
       setError(err.message);
     }
   }
+
+  useEffect(() => {
+    SecureStore.getItemAsync("pp_token").then((saved) => {
+      if (saved) setToken(saved);
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!token) return;

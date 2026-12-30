@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import io
+import json
 import logging
 import os
 import secrets
@@ -30,6 +31,10 @@ AUTH_WINDOW_LIMIT = 30
 ACCESS_TOKEN_MINUTES = 15
 REFRESH_TOKEN_DAYS = 7
 ENC_PREFIX = "enc:"
+ENC_V1 = "enc:v1:"
+ACCESS_COOKIE = "pp_access"
+REFRESH_COOKIE = "pp_refresh"
+CSRF_COOKIE = "pp_csrf"
 
 
 class AuthThrottle(SQLModel, table=True):
@@ -103,32 +108,52 @@ def password_needs_rehash(hashed: str) -> bool:
     return not hashed.startswith("$argon2")
 
 
-def _fernet() -> Fernet:
-    raw = (os.environ.get("FIELD_ENCRYPTION_KEY") or os.environ.get("SECRET_KEY") or "path-partner-dev-field-key").encode()
-    digest = hashlib.sha256(raw).digest()
+def _key_material(name: str, fallback: Optional[str] = None) -> bytes:
+    raw = os.environ.get(name) or fallback or os.environ.get("SECRET_KEY") or "path-partner-dev-field-key"
+    return hashlib.sha256(raw.encode()).digest()
+
+
+def _fernet(previous: bool = False) -> Fernet:
+    if previous:
+        raw = os.environ.get("FIELD_ENCRYPTION_KEY_PREVIOUS")
+        if not raw:
+            raise InvalidToken("previous key is not set")
+        digest = hashlib.sha256(raw.encode()).digest()
+    else:
+        digest = _key_material("FIELD_ENCRYPTION_KEY")
     return Fernet(base64.urlsafe_b64encode(digest))
 
 
 def encrypt_text(value: Optional[str]) -> Optional[str]:
     if value is None or value == "":
         return value
-    if value.startswith(ENC_PREFIX):
+    if str(value).startswith(ENC_PREFIX):
         return value
-    return ENC_PREFIX + _fernet().encrypt(value.encode()).decode()
+    return ENC_V1 + _fernet().encrypt(value.encode()).decode()
+
+
+def _decrypt_with(fernet: Fernet, token: str) -> Optional[str]:
+    try:
+        return fernet.decrypt(token.encode()).decode()
+    except InvalidToken:
+        return None
 
 
 def decrypt_text(value: Optional[str]) -> Optional[str]:
     if value is None or not str(value).startswith(ENC_PREFIX):
         return value
-    try:
-        return _fernet().decrypt(str(value)[len(ENC_PREFIX):].encode()).decode()
-    except InvalidToken:
-        return None
+    text = str(value)
+    token = text[len(ENC_V1):] if text.startswith(ENC_V1) else text[len(ENC_PREFIX):]
+    plain = _decrypt_with(_fernet(), token)
+    if plain is not None:
+        return plain
+    if os.environ.get("FIELD_ENCRYPTION_KEY_PREVIOUS"):
+        return _decrypt_with(_fernet(previous=True), token)
+    return None
 
 
 def email_lookup(email: str) -> str:
-    key = (os.environ.get("FIELD_ENCRYPTION_KEY") or os.environ.get("SECRET_KEY") or "path-partner-dev-field-key").encode()
-    return hmac.new(key, email.strip().lower().encode(), hashlib.sha256).hexdigest()
+    return hmac.new(_key_material("FIELD_ENCRYPTION_KEY"), email.strip().lower().encode(), hashlib.sha256).hexdigest()
 
 
 def encrypt_dob(value: Optional[date]) -> Optional[str]:
@@ -180,11 +205,13 @@ def record_auth_attempt(session: Session, key: str, success: bool) -> None:
     if row is None:
         row = AuthThrottle(key=key, window_started=now)
     started = _aware(row.window_started) or now
+    locked_until = _aware(row.locked_until)
     if now - started > timedelta(minutes=AUTH_WINDOW_MINUTES):
         row.window_count = 0
         row.window_started = now
-        row.failures = 0
-        row.locked_until = None
+        if not locked_until or locked_until <= now:
+            row.failures = 0
+            row.locked_until = None
     row.window_count += 1
     if success:
         row.failures = 0
@@ -195,6 +222,7 @@ def record_auth_attempt(session: Session, key: str, success: bool) -> None:
             row.locked_until = now + timedelta(minutes=LOCKOUT_MINUTES)
     session.add(row)
     session.commit()
+    mirror_throttle_row(row)
 
 
 def hash_token(token: str) -> str:
@@ -268,6 +296,69 @@ def sanitize_image(content: bytes) -> tuple[bytes, str]:
         clean = clean.convert("RGB")
     clean.save(out, format=fmt)
     return out.getvalue(), kind
+
+
+def throttle_store_path() -> str:
+    preferred = os.environ.get("THROTTLE_STORE", "security-state/throttle.json")
+    directory = os.path.dirname(preferred) or "."
+    try:
+        os.makedirs(directory, exist_ok=True)
+        probe = os.path.join(directory, ".write_test")
+        with open(probe, "w", encoding="utf-8") as handle:
+            handle.write("ok")
+        os.remove(probe)
+        return preferred
+    except OSError:
+        fallback = "/tmp/path-partner-throttle.json"  # nosec B108
+        return fallback
+
+
+def mirror_throttle_row(row: AuthThrottle) -> None:
+    path = throttle_store_path()
+    data = {}
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            data = {}
+    data[row.key] = {
+        "failures": row.failures,
+        "window_count": row.window_count,
+        "window_started": (_aware(row.window_started) or utcnow()).isoformat(),
+        "locked_until": _aware(row.locked_until).isoformat() if row.locked_until else None,
+    }
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+    os.replace(tmp, path)
+
+
+def restore_throttle_store(session: Session) -> None:
+    path = throttle_store_path()
+    if not os.path.exists(path):
+        return
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return
+    for key, item in data.items():
+        if session.get(AuthThrottle, key) is not None:
+            continue
+        session.add(AuthThrottle(
+            key=key,
+            failures=int(item.get("failures") or 0),
+            window_count=int(item.get("window_count") or 0),
+            window_started=datetime.fromisoformat(item["window_started"]) if item.get("window_started") else utcnow(),
+            locked_until=datetime.fromisoformat(item["locked_until"]) if item.get("locked_until") else None,
+        ))
+    session.commit()
+
+
+def cookie_secure(request: Request) -> bool:
+    forwarded = request.headers.get("x-forwarded-proto", "")
+    return request.url.scheme == "https" or forwarded == "https"
 
 
 SECURITY_HEADERS = {

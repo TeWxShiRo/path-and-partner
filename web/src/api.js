@@ -1,40 +1,3 @@
-const TOKEN_KEY = "pp_token";
-const REFRESH_KEY = "pp_refresh";
-
-export function getToken() {
-  return localStorage.getItem(TOKEN_KEY);
-}
-
-export function setToken(token) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
-}
-
-function setRefresh(token) {
-  if (token) localStorage.setItem(REFRESH_KEY, token);
-  else localStorage.removeItem(REFRESH_KEY);
-}
-
-async function refreshSession() {
-  const refresh = localStorage.getItem(REFRESH_KEY);
-  if (!refresh) return false;
-  const response = await fetch("/api/auth/refresh", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh_token: refresh }),
-    credentials: "include",
-  });
-  const data = await readBody(response);
-  if (!response.ok) {
-    setToken(null);
-    setRefresh(null);
-    return false;
-  }
-  setToken(data.access_token);
-  setRefresh(data.refresh_token);
-  return true;
-}
-
 function apiPath(path) {
   if (path.startsWith("/api/") || path === "/api") return path;
   return `/api${path}`;
@@ -56,10 +19,32 @@ function errorMessage(data, response) {
   return typeof detail === "string" ? detail : JSON.stringify(detail);
 }
 
+function readCookie(name) {
+  const parts = document.cookie.split(";").map((part) => part.trim());
+  const match = parts.find((part) => part.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.slice(name.length + 1)) : "";
+}
+
+async function ensureCsrf() {
+  if (readCookie("pp_csrf")) return readCookie("pp_csrf");
+  const response = await fetch("/api/auth/csrf", { credentials: "include" });
+  const data = await readBody(response);
+  return data?.csrf_token || readCookie("pp_csrf");
+}
+
+async function refreshSession() {
+  const csrf = await ensureCsrf();
+  const response = await fetch("/api/auth/refresh", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+    body: JSON.stringify({}),
+    credentials: "include",
+  });
+  return response.ok;
+}
+
 export async function api(path, { method = "GET", body, form } = {}) {
   const headers = {};
-  const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
   let payload;
   if (form) {
     payload = form;
@@ -67,10 +52,11 @@ export async function api(path, { method = "GET", body, form } = {}) {
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
   }
+  if (method !== "GET") headers["X-CSRF-Token"] = await ensureCsrf();
   let response = await fetch(apiPath(path), { method, headers, body: payload, credentials: "include" });
   if (response.status === 401 && await refreshSession()) {
-    const retryHeaders = { ...headers, Authorization: `Bearer ${getToken()}` };
-    response = await fetch(apiPath(path), { method, headers: retryHeaders, body: payload, credentials: "include" });
+    if (method !== "GET") headers["X-CSRF-Token"] = readCookie("pp_csrf");
+    response = await fetch(apiPath(path), { method, headers, body: payload, credentials: "include" });
   }
   const data = await readBody(response);
   if (!response.ok) throw new Error(errorMessage(data, response));
@@ -83,36 +69,31 @@ export async function login(email, password) {
   form.set("password", password);
   const response = await fetch("/api/auth/token", {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    headers: { "Content-Type": "application/x-www-form-urlencoded", "X-CSRF-Token": await ensureCsrf() },
     body: form,
     credentials: "include",
   });
   const data = await readBody(response);
   if (!response.ok) throw new Error(errorMessage(data, response));
-  setToken(data.access_token);
-  setRefresh(data.refresh_token);
   return data;
 }
 
 export async function logout() {
-  const refresh = localStorage.getItem(REFRESH_KEY);
-  if (refresh) {
-    await fetch("/api/auth/logout", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_token: refresh }),
-      credentials: "include",
-    }).catch(() => {});
-  }
-  setToken(null);
-  setRefresh(null);
+  await fetch("/api/auth/logout", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": await ensureCsrf() },
+    body: JSON.stringify({}),
+    credentials: "include",
+  }).catch(() => {});
 }
 
 export async function exploreDemo() {
-  const response = await fetch("/api/auth/demo", { method: "POST", credentials: "include" });
+  const response = await fetch("/api/auth/demo", {
+    method: "POST",
+    headers: { "X-CSRF-Token": await ensureCsrf() },
+    credentials: "include",
+  });
   const data = await readBody(response);
   if (!response.ok) throw new Error(errorMessage(data, response));
-  setToken(data.access_token);
-  setRefresh(data.refresh_token);
   return data;
 }

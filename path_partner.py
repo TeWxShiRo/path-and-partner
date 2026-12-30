@@ -64,7 +64,7 @@ class Settings(BaseSettings):
 
 settings = Settings()
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/token")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/token", auto_error=False)
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -137,6 +137,9 @@ def ensure_schema() -> None:
     ensure_secret_columns()
     ensure_jwt_secret()
     protect_existing_users()
+    from security import restore_throttle_store
+    with Session(engine) as session:
+        restore_throttle_store(session)
     _schema_ready = True
 
 def get_session():
@@ -362,6 +365,11 @@ def find_user_by_email(session: Session, email: str) -> Optional[User]:
         user = session.exec(select(User).where(User.email == email)).first()
     return user
 
+def public_photo_url(url: Optional[str]) -> Optional[str]:
+    if url and url.startswith("/uploads/"):
+        return "/media/photos/" + url.rsplit("/", 1)[-1]
+    return url
+
 def plain_email(user: User) -> str:
     from security import decrypt_text
     return decrypt_text(user.email) or user.email
@@ -436,13 +444,26 @@ def issue_session(session: Session, user: User) -> dict:
         "expires_in": 15 * 60,
     }
 
-async def get_current_user(token: str = Depends(oauth2_scheme), session: Session = Depends(get_session)):
+def session_response(request: Request, payload: dict):
+    from fastapi.responses import JSONResponse
+    from security import ACCESS_COOKIE, CSRF_COOKIE, REFRESH_COOKIE, cookie_secure
+    csrf = secrets.token_urlsafe(24)
+    response = JSONResponse(payload)
+    secure = cookie_secure(request)
+    response.set_cookie(ACCESS_COOKIE, payload["access_token"], httponly=True, secure=secure, samesite="lax", max_age=15 * 60, path="/")
+    response.set_cookie(REFRESH_COOKIE, payload["refresh_token"], httponly=True, secure=secure, samesite="lax", max_age=7 * 24 * 60 * 60, path="/")
+    response.set_cookie(CSRF_COOKIE, csrf, httponly=False, secure=secure, samesite="lax", max_age=7 * 24 * 60 * 60, path="/")
+    return response
+
+async def get_current_user(request: Request, token: Optional[str] = Depends(oauth2_scheme), session: Session = Depends(get_session)):
+    from security import ACCESS_COOKIE
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    user = user_from_token(token, session)
+    raw = token or request.cookies.get(ACCESS_COOKIE)
+    user = user_from_token(raw, session) if raw else None
     if user is None:
         raise credentials_exception
     return user
@@ -585,6 +606,13 @@ async def security_middleware(request: Request, call_next):
     limit = 6_000_000 if request.url.path.endswith("/media/profile-photo") else 1_000_000
     if length and length.isdigit() and int(length) > limit:
         return JSONResponse({"detail": "Request body is too large"}, status_code=413)
+    from security import ACCESS_COOKIE, CSRF_COOKIE
+    csrf_exempt = request.url.path.endswith("/verification/webhook")
+    if not csrf_exempt and request.method not in {"GET", "HEAD", "OPTIONS"} and request.cookies.get(ACCESS_COOKIE) and not request.headers.get("authorization"):
+        sent = request.headers.get("x-csrf-token") or ""
+        expected = request.cookies.get(CSRF_COOKIE) or ""
+        if not sent or not secrets.compare_digest(sent, expected):
+            return JSONResponse({"detail": "CSRF check failed"}, status_code=403)
     response = await call_next(request)
     for key, value in SECURITY_HEADERS.items():
         response.headers.setdefault(key, value)
@@ -680,7 +708,7 @@ def demo_login(request: Request, session: Session = Depends(get_session)):
     session.commit()
     from security import audit
     audit(session, "demo_login", user.public_id)
-    return issue_session(session, user)
+    return session_response(request, issue_session(session, user))
 
 @app.post("/auth/token")
 def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), session: Session = Depends(get_session)):
@@ -702,26 +730,45 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), se
     session.add(user)
     session.commit()
     audit(session, "login", user.public_id)
-    return issue_session(session, user)
+    return session_response(request, issue_session(session, user))
 
 class RefreshRequest(BaseModel):
-    refresh_token: str
+    refresh_token: Optional[str] = None
+
+@app.get("/auth/csrf")
+def csrf_token(request: Request):
+    from fastapi.responses import JSONResponse
+    from security import CSRF_COOKIE, cookie_secure
+    token = request.cookies.get(CSRF_COOKIE) or secrets.token_urlsafe(24)
+    response = JSONResponse({"csrf_token": token})
+    response.set_cookie(CSRF_COOKIE, token, httponly=False, secure=cookie_secure(request), samesite="lax", path="/")
+    return response
 
 @app.post("/auth/refresh")
-def refresh_session(payload: RefreshRequest, session: Session = Depends(get_session)):
-    from security import rotate_refresh_token
-    row = rotate_refresh_token(session, payload.refresh_token)
+def refresh_session(request: Request, payload: RefreshRequest, session: Session = Depends(get_session)):
+    from security import REFRESH_COOKIE, rotate_refresh_token
+    raw = payload.refresh_token or request.cookies.get(REFRESH_COOKIE)
+    if not raw:
+        raise HTTPException(status_code=401, detail="Refresh token is invalid")
+    row = rotate_refresh_token(session, raw)
     user = session.get(User, row.user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=401, detail="Refresh token is invalid")
-    return issue_session(session, user)
+    return session_response(request, issue_session(session, user))
 
 @app.post("/auth/logout")
-def logout(payload: RefreshRequest, session: Session = Depends(get_session)):
-    from security import audit, revoke_refresh_token
-    revoke_refresh_token(session, payload.refresh_token)
+def logout(request: Request, payload: RefreshRequest, session: Session = Depends(get_session)):
+    from fastapi.responses import JSONResponse
+    from security import ACCESS_COOKIE, CSRF_COOKIE, REFRESH_COOKIE, audit, revoke_refresh_token
+    raw = payload.refresh_token or request.cookies.get(REFRESH_COOKIE)
+    if raw:
+        revoke_refresh_token(session, raw)
     audit(session, "logout")
-    return {"ok": True}
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(ACCESS_COOKIE, path="/")
+    response.delete_cookie(REFRESH_COOKIE, path="/")
+    response.delete_cookie(CSRF_COOKIE, path="/")
+    return response
 
 @app.get("/auth/me")
 def read_me(current_user: User = Depends(get_current_user)):
@@ -734,7 +781,7 @@ def read_me(current_user: User = Depends(get_current_user)):
         "is_active": current_user.is_active,
         "partner_id": current_user.partner_id,
         "is_admin": current_user.is_admin,
-        "photo_url": current_user.photo_url,
+        "photo_url": public_photo_url(current_user.photo_url),
         "verification_status": current_user.verification_status,
     }
 
@@ -1088,7 +1135,21 @@ app.include_router(social_router)
 app.include_router(recommendations_router)
 
 _uploads = writable_directory("uploads", "/tmp/path-partner-uploads")  # nosec B108
-app.mount("/uploads", StaticFiles(directory=str(_uploads)), name="uploads")
+
+@app.get("/media/photos/{name}")
+def profile_photo(name: str, current_user: User = Depends(get_current_user)):
+    from fastapi.responses import FileResponse
+    safe = Path(name).name
+    if safe != name or ".." in name:
+        raise HTTPException(status_code=404, detail="Not found")
+    path = (_uploads / safe).resolve()
+    if _uploads.resolve() not in path.parents or not path.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(path)
+
+@app.get("/uploads/{name}")
+def blocked_upload(name: str):
+    raise HTTPException(status_code=404, detail="Not found")
 _web_dist = Path("web/dist")
 
 def _web_file(name: str) -> Path:

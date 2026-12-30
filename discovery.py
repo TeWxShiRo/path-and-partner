@@ -213,7 +213,7 @@ def public_member_card(user: User, profile: DiscoveryProfile) -> dict:
         "user_id": user.id,
         "public_id": user.public_id,
         "display_name": profile.display_name,
-        "photo_url": profile.photo_url or user.photo_url,
+        "photo_url": __import__("path_partner").public_photo_url(profile.photo_url or user.photo_url),
         "bio": profile.bio,
         "values": profile.values or [],
         "interests": profile.interests or [],
@@ -283,7 +283,7 @@ def get_my_profile(current_user: User = Depends(get_current_user), session: Sess
         "preferred_age_min": profile.preferred_age_min,
         "preferred_age_max": profile.preferred_age_max,
         "city": city_public(profile.city_id),
-        "photo_url": profile.photo_url,
+        "photo_url": __import__("path_partner").public_photo_url(profile.photo_url),
         "moderation_status": profile.moderation_status,
     }
 

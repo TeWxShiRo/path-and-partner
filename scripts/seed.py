@@ -1,5 +1,6 @@
 """Load sample adults, communities, posts, a match, and a chat for local demo use."""
 
+import secrets
 import sys
 from datetime import date
 from pathlib import Path
@@ -11,8 +12,6 @@ from sqlmodel import Session, SQLModel, select
 from path_partner import ChatMessage, RelationshipCheckIn, User, engine, get_password_hash, new_public_id
 from discovery import Community, CommunityMembership, DiscoveryProfile
 from social import CommunityPost, Like, Match
-
-PASSWORD = "password123"
 
 MEMBERS = [
     ("alex@example.com", "Alex Rivera", date(1994, 3, 12), "Alex", "Trail runs and long conversations.", ["honesty", "growth"], ["hiking", "cooking"], "long_term", "ann_arbor_mi"),
@@ -30,7 +29,7 @@ def upsert_user(session: Session, email: str, full_name: str, dob: date, admin: 
     if user is None:
         user = User(
             email=email,
-            hashed_password=get_password_hash(PASSWORD),
+            hashed_password=get_password_hash(secrets.token_urlsafe(24)),
             full_name=full_name,
             date_of_birth=dob,
             public_id=new_public_id(),

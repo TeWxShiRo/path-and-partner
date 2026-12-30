@@ -2,7 +2,7 @@ from datetime import date
 
 from sqlmodel import Session, select
 
-from path_partner import DEV_SECRET_KEY, Settings, User, engine, validate_runtime_settings
+from path_partner import Settings, User, engine, validate_runtime_settings
 from tests.conftest import auth_header, login, register_user
 
 
@@ -14,14 +14,7 @@ def test_production_rejects_missing_or_default_secret():
     except RuntimeError as exc:
         assert "SECRET_KEY" in str(exc)
 
-    defaulted = Settings(ENVIRONMENT="production", SECRET_KEY=DEV_SECRET_KEY)
-    try:
-        validate_runtime_settings(defaulted)
-        assert False, "expected default production secret to fail"
-    except RuntimeError as exc:
-        assert "SECRET_KEY" in str(exc)
-
-    validate_runtime_settings(Settings(ENVIRONMENT="development", SECRET_KEY=DEV_SECRET_KEY))
+    validate_runtime_settings(Settings(ENVIRONMENT="development", SECRET_KEY=None))
     validate_runtime_settings(Settings(ENVIRONMENT="production", SECRET_KEY="a-unique-production-secret"))
 
 

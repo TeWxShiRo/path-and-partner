@@ -36,7 +36,7 @@ The API docs stay at http://127.0.0.1:8000/docs.
 | Name | Required | Purpose |
 | --- | --- | --- |
 | `ENVIRONMENT` | No | `development` (default) or `production` |
-| `SECRET_KEY` | Yes in production | JWT signing secret. Production refuses the development default |
+| `SECRET_KEY` | Yes in production | JWT signing secret. If unset outside production, the app creates and stores one |
 | `DATABASE_URL` | No | Defaults to `sqlite:///./path_partner.db` |
 | `CORS_ORIGINS` | No | Comma-separated origins. Defaults to `*` |
 | `ADMIN_EMAIL` | No | Unused. Registration never grants admin access |

@@ -26,7 +26,7 @@ uvicorn path_partner:app --reload
 
 Open http://127.0.0.1:8000. For frontend hot reload, run `npm run dev` in `web/` and open http://127.0.0.1:5173.
 
-The web client is an installable PWA. If the database is empty outside tests, the API seeds sample members, communities, posts, a match, and a chat.
+The web client is an installable PWA. Midnight Rose tokens live in `design/tokens.json`; run `python scripts/sync_tokens.py` after changing them. If the database is empty outside tests, the API seeds sample members, communities, posts, a match, and a chat.
 
 Sample members are seeded for local demo use. Create your own account to sign in.
 

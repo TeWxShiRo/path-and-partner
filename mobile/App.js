@@ -6,6 +6,7 @@ import { StatusBar } from "expo-status-bar";
 import { Linking } from "react-native";
 import * as Notifications from "expo-notifications";
 import * as SecureStore from "expo-secure-store";
+import theme from "./theme";
 
 const API = process.env.EXPO_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
@@ -191,26 +192,27 @@ export default function App() {
     return (
       <SafeAreaView style={styles.screen}>
         <Text style={styles.title}>Path and Partner</Text>
+        <Text style={styles.subtitle}>Values-based discovery, with a private couples hub.</Text>
         {authMode === "signup" && (
           <>
-            <TextInput style={styles.input} placeholder="Name" value={fullName} onChangeText={setFullName} />
-            <TextInput style={styles.input} placeholder="Date of birth YYYY-MM-DD" value={dob} onChangeText={setDob} />
+            <TextInput style={styles.input} placeholder="Name" placeholderTextColor={theme.mutedOnBlush} value={fullName} onChangeText={setFullName} />
+            <TextInput style={styles.input} placeholder="Date of birth YYYY-MM-DD" placeholderTextColor={theme.mutedOnBlush} value={dob} onChangeText={setDob} />
           </>
         )}
         {!challenge && <>
-        <TextInput style={styles.input} placeholder="Email" autoCapitalize="none" value={email} onChangeText={setEmail} />
-        <TextInput style={styles.input} placeholder="Password" secureTextEntry value={password} onChangeText={setPassword} />
+        <TextInput style={styles.input} placeholder="Email" placeholderTextColor={theme.mutedOnBlush} autoCapitalize="none" value={email} onChangeText={setEmail} />
+        <TextInput style={styles.input} placeholder="Password" placeholderTextColor={theme.mutedOnBlush} secureTextEntry value={password} onChangeText={setPassword} />
         </>}
         {challenge ? <>
-          <Text style={styles.input}>{setup ? "Set up two-factor authentication" : "Enter your authenticator code"}</Text>
-          {setup?.secret ? <Text style={styles.input}>Key: {setup.secret}</Text> : null}
-          <TextInput style={styles.input} placeholder="Authenticator or recovery code" value={code} onChangeText={setCode} />
+          <Text style={styles.screenCopy}>{setup ? "Set up two-factor authentication" : "Enter your authenticator code"}</Text>
+          {setup?.secret ? <Text style={styles.screenCopy}>Key: {setup.secret}</Text> : null}
+          <TextInput style={styles.input} placeholder="Authenticator or recovery code" placeholderTextColor={theme.mutedOnBlush} value={code} onChangeText={setCode} />
           {!setup && (
             <TouchableOpacity style={styles.button} onPress={() => setRemember(!remember)}>
               <Text style={styles.buttonText}>{remember ? "This device will be remembered" : "Remember this device"}</Text>
             </TouchableOpacity>
           )}
-          {recovery.length ? <Text style={styles.input}>Save these recovery codes: {recovery.join(", ")}</Text> : null}
+          {recovery.length ? <Text style={styles.screenCopy}>Save these recovery codes: {recovery.join(", ")}</Text> : null}
         </> : null}
         {error ? <Text style={styles.error}>{error}</Text> : null}
         <TouchableOpacity style={styles.button} onPress={challenge ? (recovery.length ? async () => { setChallenge(""); setMe(await api("/auth/me", { token })); } : finishTwoFactor) : authMode === "signup" ? signUp : signIn}>
@@ -222,7 +224,7 @@ export default function App() {
         <TouchableOpacity style={styles.button} onPress={exploreDemo}>
           <Text style={styles.buttonText}>Explore demo</Text>
         </TouchableOpacity>
-        <StatusBar style="dark" />
+        <StatusBar style="light" />
       </SafeAreaView>
     );
   }
@@ -231,7 +233,7 @@ export default function App() {
     return (
       <SafeAreaView style={styles.screen}>
         <Text style={styles.title}>Confirm you are 18+</Text>
-        <TextInput style={styles.input} placeholder="Date of birth YYYY-MM-DD" value={dob} onChangeText={setDob} />
+        <TextInput style={styles.input} placeholder="Date of birth YYYY-MM-DD" placeholderTextColor={theme.mutedOnBlush} value={dob} onChangeText={setDob} />
         {error ? <Text style={styles.error}>{error}</Text> : null}
         <TouchableOpacity style={styles.button} onPress={async () => {
           setError("");
@@ -245,7 +247,7 @@ export default function App() {
         }}>
           <Text style={styles.buttonText}>Continue</Text>
         </TouchableOpacity>
-        <StatusBar style="dark" />
+        <StatusBar style="light" />
       </SafeAreaView>
     );
   }
@@ -254,7 +256,7 @@ export default function App() {
     return (
       <SafeAreaView style={styles.screen}>
         <Text style={styles.title}>Verify your ID</Text>
-        <Text style={styles.input}>Persona sandbox checks your ID. A verified badge shows after the check completes.</Text>
+        <Text style={styles.screenCopy}>Persona sandbox checks your ID. A verified badge shows after the check completes.</Text>
         {verifyNote ? <Text style={styles.error}>{verifyNote}</Text> : null}
         <TouchableOpacity style={styles.button} onPress={startVerification}>
           <Text style={styles.buttonText}>Verify your ID</Text>
@@ -262,7 +264,7 @@ export default function App() {
         <TouchableOpacity style={styles.button} onPress={() => setVerifyStep(false)}>
           <Text style={styles.buttonText}>Skip for now</Text>
         </TouchableOpacity>
-        <StatusBar style="dark" />
+        <StatusBar style="light" />
       </SafeAreaView>
     );
   }
@@ -279,14 +281,14 @@ export default function App() {
         {tab === "discover" && hits.map((person) => (
           <View key={person.public_id} style={styles.card}>
             <Text style={styles.cardTitle}>{person.display_name}{person.verified ? " · Verified" : ""}</Text>
-            <Text>{person.bio}</Text>
+            <Text style={styles.copy}>{person.bio}</Text>
             <TouchableOpacity style={styles.button} onPress={() => api("/discovery/likes", { method: "POST", body: { public_id: person.public_id }, token })}>
               <Text style={styles.buttonText}>Like</Text>
             </TouchableOpacity>
           </View>
         ))}
         {tab === "matches" && matches.map((person) => (
-          <TouchableOpacity key={person.public_id} style={styles.card} onPress={() => { setActive(person.user_id); setTab("chat"); }}>
+          <TouchableOpacity key={person.public_id} style={[styles.card, styles.match]} onPress={() => { setActive(person.user_id); setTab("chat"); }}>
             <Text style={styles.cardTitle}>{person.display_name}{person.verified ? " · Verified" : ""}</Text>
           </TouchableOpacity>
         ))}
@@ -297,11 +299,11 @@ export default function App() {
                 setActive(person.user_id);
                 setMessages(await api(`/chat/messages?with_user_id=${person.user_id}`, { token }));
               }}>
-                <Text>{person.display_name}</Text>
+                <Text style={styles.copy}>{person.display_name}</Text>
               </TouchableOpacity>
             ))}
-            {messages.map((msg) => <Text key={msg.id}>{msg.content}</Text>)}
-            <TextInput style={styles.input} value={draft} onChangeText={setDraft} placeholder="Message" />
+            {messages.map((msg) => <Text key={msg.id} style={styles.copy}>{msg.content}</Text>)}
+            <TextInput style={styles.input} value={draft} onChangeText={setDraft} placeholder="Message" placeholderTextColor={theme.mutedOnBlush} />
             <TouchableOpacity style={styles.button} onPress={async () => {
               await api("/chat/messages", { method: "POST", body: { recipient_id: active, content: draft }, token });
               setDraft("");
@@ -312,25 +314,25 @@ export default function App() {
         {tab === "groups" && communities.map((community) => (
           <View key={community.public_id} style={styles.card}>
             <Text style={styles.cardTitle}>{community.name}</Text>
-            <Text>{community.description}</Text>
+            <Text style={styles.copy}>{community.description}</Text>
           </View>
         ))}
         {tab === "hub" && (
           <View style={styles.card}>
-            <TextInput style={styles.input} value={checkin} onChangeText={setCheckin} placeholder="Private check-in" />
+            <TextInput style={styles.input} value={checkin} onChangeText={setCheckin} placeholder="Private check-in" placeholderTextColor={theme.mutedOnBlush} />
             <TouchableOpacity style={styles.button} onPress={async () => {
               await api("/relationships/checkins", { method: "POST", body: { content: checkin, type: "checkin" }, token });
               setCheckin("");
               setCheckins(await api("/relationships/checkins", { token }));
             }}><Text style={styles.buttonText}>Save check-in</Text></TouchableOpacity>
-            {checkins.map((item) => <Text key={item.id}>{item.content}</Text>)}
+            {checkins.map((item) => <Text key={item.id} style={styles.copy}>{item.content}</Text>)}
           </View>
         )}
         {tab === "me" && (
           <View style={styles.card}>
-            <Text>{me.email}</Text>
-            <Text>Verification: {me.verification_status}{me.verification_status === "verified" ? " · Verified" : ""}</Text>
-            {verifyNote ? <Text>{verifyNote}</Text> : null}
+            <Text style={styles.copy}>{me.email}</Text>
+            <Text style={styles.copy}>Verification: {me.verification_status}{me.verification_status === "verified" ? " · Verified" : ""}</Text>
+            {verifyNote ? <Text style={styles.copy}>{verifyNote}</Text> : null}
             <TouchableOpacity style={styles.button} onPress={startVerification}>
               <Text style={styles.buttonText}>Verify your ID</Text>
             </TouchableOpacity>
@@ -343,7 +345,7 @@ export default function App() {
             </TouchableOpacity>
             {setup?.secret ? (
               <>
-                <TextInput style={styles.input} placeholder="Authenticator code" value={code} onChangeText={setCode} />
+                <TextInput style={styles.input} placeholder="Authenticator code" placeholderTextColor={theme.mutedOnBlush} value={code} onChangeText={setCode} />
                 <TouchableOpacity style={styles.button} onPress={async () => {
                   const confirmed = await api("/auth/2fa/confirm", { method: "POST", body: { code }, token });
                   setRecovery(confirmed.recovery_codes || []);
@@ -363,22 +365,26 @@ export default function App() {
           </TouchableOpacity>
         ))}
       </View>
-      <StatusBar style="dark" />
+      <StatusBar style="light" />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: "#f6f1e8" },
+  screen: { flex: 1, backgroundColor: theme.navy },
   content: { padding: 16, paddingBottom: 80 },
-  title: { fontSize: 36, margin: 16, fontWeight: "700" },
-  input: { backgroundColor: "white", borderRadius: 12, padding: 12, marginVertical: 6 },
-  button: { backgroundColor: "#b4533a", borderRadius: 999, padding: 12, marginTop: 8, alignItems: "center" },
-  buttonText: { color: "white" },
-  card: { backgroundColor: "white", borderRadius: 16, padding: 14, marginBottom: 10 },
-  cardTitle: { fontSize: 18, marginBottom: 4 },
-  error: { color: "#9f1239", margin: 12 },
-  nav: { flexDirection: "row", justifyContent: "space-around", padding: 12, backgroundColor: "white" },
-  navText: { color: "#6b625b" },
-  active: { color: "#b4533a" },
+  title: { fontSize: 36, margin: 16, marginBottom: 4, fontWeight: "700", color: theme.white },
+  subtitle: { marginHorizontal: 16, marginBottom: 12, color: theme.mutedOnDark },
+  screenCopy: { marginHorizontal: 16, marginBottom: 8, color: theme.mutedOnDark },
+  input: { backgroundColor: theme.white, color: theme.navy, borderRadius: 12, padding: 12, marginVertical: 6 },
+  button: { backgroundColor: theme.roseFill, borderRadius: 999, padding: 12, marginTop: 8, alignItems: "center" },
+  buttonText: { color: theme.white, fontWeight: "600" },
+  card: { backgroundColor: theme.blush, borderRadius: 16, padding: 14, marginBottom: 10 },
+  match: { borderWidth: 2, borderColor: theme.rose },
+  cardTitle: { fontSize: 18, marginBottom: 4, color: theme.navy, fontWeight: "700" },
+  copy: { color: theme.navy, marginBottom: 4 },
+  error: { color: theme.dangerOnDark, margin: 12 },
+  nav: { flexDirection: "row", justifyContent: "space-around", padding: 12, backgroundColor: theme.navyRaised },
+  navText: { color: theme.mutedOnDark },
+  active: { color: theme.rose, fontWeight: "700" },
 });

@@ -16,11 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from sqlmodel import Session, select
 
-from path_partner import HealthLog, SpiritualEntry, User, engine, plain_dob, plain_email, plain_name, protect_user_secrets
+from path_partner import HealthLog, SpiritualEntry, User, engine, ensure_schema, plain_dob, plain_email, plain_name, protect_user_secrets
 from security import decrypt_text, encrypt_text
 
 
 def rotate() -> None:
+    ensure_schema()
     with Session(engine) as session:
         for user in session.exec(select(User)).all():
             user.email = plain_email(user)

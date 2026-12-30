@@ -404,16 +404,18 @@ def jwt_secret() -> str:
     return secret
 
 def ensure_jwt_secret() -> None:
-    if (settings.SECRET_KEY or "").strip():
-        return
-    with Session(engine) as session:
-        row = session.get(AppSecret, "jwt") if AppSecret is not None else None
-        if row is None:
-            row = AppSecret(name="jwt", value=secrets.token_urlsafe(48))
-            session.add(row)
-            session.commit()
-            session.refresh(row)
-        settings.SECRET_KEY = row.value
+    secret = (settings.SECRET_KEY or os.environ.get("SECRET_KEY") or "").strip()
+    if not secret:
+        with Session(engine) as session:
+            row = session.get(AppSecret, "jwt") if AppSecret is not None else None
+            if row is None:
+                row = AppSecret(name="jwt", value=secrets.token_urlsafe(48))
+                session.add(row)
+                session.commit()
+                session.refresh(row)
+            secret = row.value
+    settings.SECRET_KEY = secret
+    os.environ["SECRET_KEY"] = secret
 
 def create_access_token(data: dict):
     from security import ACCESS_TOKEN_MINUTES
@@ -479,18 +481,23 @@ def age_years(dob: date, today: Optional[date] = None) -> int:
     return years
 
 def ensure_secret_columns() -> None:
-    statements = [
-        'ALTER TABLE "user" ADD COLUMN email_lookup VARCHAR',
-        'ALTER TABLE "user" ADD COLUMN dob_secret VARCHAR',
-        'ALTER TABLE "user" ADD COLUMN totp_secret VARCHAR',
-        'ALTER TABLE "user" ADD COLUMN totp_enabled BOOLEAN DEFAULT 0',
-    ]
-    with engine.begin() as conn:
-        for sql in statements:
-            try:
-                conn.exec_driver_sql(sql)
-            except Exception:
-                pass
+    """Add auth columns on existing databases. Postgres rolls back a whole transaction after one failed ALTER."""
+    from sqlalchemy import inspect
+    inspector = inspect(engine)
+    if "user" not in inspector.get_table_names():
+        return
+    existing = {column["name"] for column in inspector.get_columns("user")}
+    statements = {
+        "email_lookup": 'ALTER TABLE "user" ADD COLUMN email_lookup VARCHAR',
+        "dob_secret": 'ALTER TABLE "user" ADD COLUMN dob_secret VARCHAR',
+        "totp_secret": 'ALTER TABLE "user" ADD COLUMN totp_secret VARCHAR',
+        "totp_enabled": 'ALTER TABLE "user" ADD COLUMN totp_enabled BOOLEAN DEFAULT FALSE',
+    }
+    for name, sql in statements.items():
+        if name in existing:
+            continue
+        with engine.begin() as conn:
+            conn.exec_driver_sql(sql)
 
 def protect_existing_users() -> None:
     with Session(engine) as session:
@@ -600,7 +607,7 @@ app.add_middleware(
     allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-CSRF-Token"],
 )
 
 @app.middleware("http")
@@ -1323,6 +1330,12 @@ def web_service_worker():
     from fastapi.responses import FileResponse
     return FileResponse(_web_file("sw.js"), media_type="application/javascript")
 
+@app.get("/theme-init.js")
+def web_theme_init():
+    from fastapi.responses import FileResponse
+    return FileResponse(_web_file("theme-init.js"), media_type="application/javascript")
+
+@app.get("/favicon.ico")
 @app.get("/icon-192.png")
 def web_icon_192():
     from fastapi.responses import FileResponse

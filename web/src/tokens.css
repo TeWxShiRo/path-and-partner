@@ -1,0 +1,59 @@
+/* Generated from design/tokens.json. Do not edit by hand. */
+:root {
+  color-scheme: dark;
+  --navy: #1B1B2F;
+  --rose: #E94560;
+  --blush: #F5E6E8;
+  --white: #FFFFFF;
+  --navy-raised: #25253F;
+  --navy-line: #3C3C58;
+  --rose-fill: #C42D48;
+  --rose-hover: #D1334C;
+  --rose-pressed: #A81F3A;
+  --rose-disabled: #8E6A73;
+  --rose-on-dark: #FF6B81;
+  --rose-soft: #F3D0D6;
+  --muted-on-dark: #D7C6CA;
+  --muted-on-blush: #4A4458;
+  --danger-on-dark: #FF8A9A;
+  --danger-on-blush: #9E1C36;
+  --bg: var(--navy);
+  --bg-raised: var(--navy-raised);
+  --text: var(--white);
+  --muted: var(--muted-on-dark);
+  --card: var(--blush);
+  --card-text: var(--navy);
+  --card-muted: var(--muted-on-blush);
+  --line: var(--navy-line);
+  --accent: var(--rose);
+  --accent-fill: var(--rose-fill);
+  --accent-hover: var(--rose-hover);
+  --accent-pressed: var(--rose-pressed);
+  --accent-disabled: var(--rose-disabled);
+  --link: var(--rose-on-dark);
+  --chip: var(--rose-soft);
+  --danger: var(--danger-on-dark);
+  --ok: var(--ok-on-dark);
+  --input-bg: var(--white);
+  --input-text: var(--navy);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  --header: rgba(27, 27, 47, 0.94);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: var(--blush);
+  --bg-raised: var(--white);
+  --text: var(--navy);
+  --muted: var(--muted-on-blush);
+  --card: var(--white);
+  --card-text: var(--navy);
+  --card-muted: var(--muted-on-blush);
+  --line: #e4cfd3;
+  --link: var(--rose-fill);
+  --chip: var(--blush);
+  --danger: var(--danger-on-blush);
+  --ok: var(--ok-on-blush);
+  --header: rgba(245, 230, 232, 0.94);
+  --shadow: 0 10px 30px rgba(27, 27, 47, 0.08);
+}

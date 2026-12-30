@@ -7,6 +7,7 @@ os.close(_fd)
 os.environ["DATABASE_URL"] = f"sqlite:///{_DB_PATH}"
 os.environ["SECRET_KEY"] = "unit-test-secret-key-please-change"
 os.environ["ENVIRONMENT"] = "test"
+os.environ["THROTTLE_STORE"] = os.path.join(tempfile.gettempdir(), "path-partner-test-throttle.json")
 os.environ["CORS_ORIGINS"] = "*"
 for _key in (
     "ALGOLIA_APP_ID",
@@ -18,6 +19,8 @@ for _key in (
     "RESEND_API_KEY",
     "POSTMARK_API_KEY",
     "S3_BUCKET",
+    "CURSOR_APP_ID",
+    "CURSOR_APP_IDENTITY_ISSUER",
 ):
     os.environ.pop(_key, None)
 
@@ -26,6 +29,8 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
 import path_partner
+import security  # noqa: F401
+import two_factor  # noqa: F401
 from path_partner import engine
 
 app = path_partner.app
@@ -46,21 +51,26 @@ def client():
     search.set_search_client(None)
 
 
-def register_user(client, email, password="password123", full_name="Test User", date_of_birth=None):
+def register_user(client, email, password="Password123", full_name="Test User", date_of_birth=None):
     payload = {"email": email, "password": password, "full_name": full_name}
     if date_of_birth:
         payload["date_of_birth"] = date_of_birth
-    response = client.post("/auth/register", json=payload)
+    response = client.post("/auth/register", json=payload, headers=_csrf_headers(client))
     assert response.status_code == 200, response.text
     return response.json()
 
 
-def login(client, email, password="password123"):
-    response = client.post("/auth/token", data={"username": email, "password": password})
+def _csrf_headers(client):
+    token = client.cookies.get("pp_csrf")
+    return {"X-CSRF-Token": token} if token else {}
+
+
+def login(client, email, password="Password123"):
+    response = client.post("/auth/token", data={"username": email, "password": password}, headers=_csrf_headers(client))
     return response
 
 
-def auth_header(client, email, password="password123"):
+def auth_header(client, email, password="Password123"):
     response = login(client, email, password)
     assert response.status_code == 200, response.text
     token = response.json()["access_token"]

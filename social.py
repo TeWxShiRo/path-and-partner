@@ -192,7 +192,7 @@ def like_member(
             session.add(Match(user_low_id=low, user_high_id=high))
             session.commit()
             send_email(
-                target.email,
+                __import__("path_partner").plain_email(target),
                 "You have a new match on Path & Partner",
                 "Someone you liked also liked you. Open the app to start a conversation.",
             )
@@ -227,7 +227,7 @@ def list_likes(current_user: User = Depends(get_current_user), session: Session 
 
 
 @router.get("/discovery/matches")
-def list_matches(current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+def list_matches(verified_only: bool = False, current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
     require_adult(current_user)
     blocked = blocked_user_ids(session, current_user.id)
     result = []
@@ -237,6 +237,8 @@ def list_matches(current_user: User = Depends(get_current_user), session: Sessio
         user = session.get(User, other_id)
         profile = session.exec(select(DiscoveryProfile).where(DiscoveryProfile.user_id == other_id)).first()
         if user and user.is_active and profile:
+            if verified_only and user.verification_status != "verified":
+                continue
             card = public_member_card(user, profile)
             card["user_id"] = user.id
             result.append(card)
@@ -289,6 +291,8 @@ def resolve_report(
     session: Session = Depends(get_session),
 ):
     require_admin(current_user)
+    from security import audit
+    audit(session, "admin_resolve_report", current_user.public_id)
     if payload.status not in {"reviewing", "resolved", "dismissed"}:
         raise HTTPException(status_code=422, detail="Invalid status")
     report = session.get(Report, report_id)
@@ -450,9 +454,9 @@ async def upload_profile_photo(
     session: Session = Depends(get_session),
 ):
     content = await file.read()
-    if len(content) > 5_000_000:
-        raise HTTPException(status_code=413, detail="Image too large")
-    url = store_image(file.filename or "photo.jpg", content, file.content_type or "image/jpeg")
+    from security import sanitize_image
+    content, sniffed = sanitize_image(content)
+    url = store_image("photo", content, sniffed)
     image_result = get_image_moderator().moderate(url)
     current_user.photo_url = url
     session.add(current_user)
@@ -501,6 +505,10 @@ def start_verification(current_user: User = Depends(get_current_user), session: 
             "status": "pending",
             "detail": "Verification provider unavailable; manual review remains available.",
         }
+    if result.get("status") == "coming_soon":
+        result["status"] = current_user.verification_status or "unverified"
+        result["coming_soon"] = True
+        return result
     current_user.verification_status = "pending"
     session.add(current_user)
     session.commit()
@@ -517,8 +525,14 @@ async def verification_webhook(request: Request, session: Session = Depends(get_
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
     payload = json.loads(raw.decode() or "{}")
     attributes = (((payload.get("data") or {}).get("attributes") or {}))
-    status_value = (attributes.get("status") or "").lower()
-    reference = attributes.get("reference-id") or attributes.get("reference_id")
+    nested = (((attributes.get("payload") or {}).get("data") or {}).get("attributes") or {})
+    status_value = (nested.get("status") or attributes.get("status") or "").lower()
+    reference = (
+        nested.get("reference-id")
+        or nested.get("reference_id")
+        or attributes.get("reference-id")
+        or attributes.get("reference_id")
+    )
     if not reference:
         included = payload.get("included") or []
         for item in included:
@@ -536,6 +550,18 @@ async def verification_webhook(request: Request, session: Session = Depends(get_
     session.commit()
     return {"ok": True, "status": user.verification_status}
 
+
+@router.get("/admin/verifications")
+def admin_verifications(current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+    require_admin(current_user)
+    rows = session.exec(select(User).order_by(User.id.desc())).all()
+    return [
+        {
+            "public_id": user.public_id,
+            "verification_status": user.verification_status,
+        }
+        for user in rows
+    ]
 
 @router.post("/admin/verification/{public_id}")
 def admin_verify(

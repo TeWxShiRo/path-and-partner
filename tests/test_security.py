@@ -24,7 +24,8 @@ def test_inactive_users_cannot_login_or_use_tokens(client):
     assert client.get("/relationships/checkins", headers=headers).status_code == 200
 
     with Session(engine) as session:
-        user = session.exec(select(User).where(User.email == "active@example.com")).first()
+        from path_partner import find_user_by_email
+        user = find_user_by_email(session, "active@example.com")
         user.is_active = False
         session.add(user)
         session.commit()
@@ -113,10 +114,18 @@ def test_chat_websocket_requires_auth_and_is_private(client):
     assert unmatched.status_code == 403
 
 
+def test_published_demo_login_requires_viewer(client, monkeypatch):
+    monkeypatch.setenv("CURSOR_APP_ID", "app_test")
+    monkeypatch.setenv("CURSOR_APP_IDENTITY_ISSUER", "https://identity.example")
+    denied = client.post("/api/auth/demo")
+    assert denied.status_code == 401
+    assert denied.json()["detail"] == "Sign in to explore the demo"
+
+
 def test_api_prefix_register_and_demo_login(client):
     created = client.post(
         "/api/auth/register",
-        json={"email": "prefix@example.com", "password": "password123", "full_name": "Prefix", "date_of_birth": "1991-01-01"},
+        json={"email": "prefix@example.com", "password": "Password123", "full_name": "Prefix", "date_of_birth": "1991-01-01"},
     )
     assert created.status_code == 200, created.text
     demo = client.post("/api/auth/demo")

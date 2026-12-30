@@ -16,13 +16,13 @@ logger = logging.getLogger("path_partner")
 
 def _upload_dir() -> Path:
     preferred = Path(os.environ.get("UPLOAD_DIR", "uploads"))
-    for candidate in (preferred, Path("/tmp/path-partner-uploads")):
+    for candidate in (preferred, Path("/tmp/path-partner-uploads")):  # nosec B108
         try:
             candidate.mkdir(parents=True, exist_ok=True)
             return candidate
         except OSError:
             continue
-    return Path("/tmp")
+    return Path("/tmp")  # nosec B108
 
 UPLOAD_DIR = _upload_dir()
 
@@ -83,7 +83,11 @@ def send_email(to_email: str, subject: str, body: str) -> dict:
 
 def store_image(filename: str, content: bytes, content_type: str) -> str:
     """Upload to S3/R2 when configured, otherwise write to local disk."""
-    key = f"profiles/{uuid.uuid4().hex}_{Path(filename).name}"
+    safe_name = Path(filename or "photo").name.replace("..", "")
+    extension = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}.get(content_type, ".img")
+    key = f"profiles/{uuid.uuid4().hex}{extension}"
+    if ".." in key or safe_name.startswith("/"):
+        raise ValueError("Invalid upload name")
     bucket = settings.S3_BUCKET
     if bucket and settings.S3_ACCESS_KEY_ID and settings.S3_SECRET_ACCESS_KEY:
         try:
@@ -106,7 +110,7 @@ def store_image(filename: str, content: bytes, content_type: str) -> str:
     upload_dir = _upload_dir()
     path = upload_dir / Path(key).name
     path.write_bytes(content)
-    return f"/uploads/{path.name}"
+    return f"/media/photos/{path.name}"
 
 
 class ImageModerator(Protocol):
@@ -197,13 +201,13 @@ class IdentityProvider(Protocol):
 
 
 class ManualIdentityProvider:
-    name = "manual"
+    name = "coming_soon"
 
     def start(self, user_public_id: str) -> dict:
         return {
             "provider": self.name,
-            "status": "pending",
-            "detail": "Manual review stub. Persona sandbox is used when sandbox keys are set.",
+            "status": "coming_soon",
+            "detail": "ID verification is coming soon.",
         }
 
     def status(self, user_public_id: str) -> dict:
@@ -237,7 +241,9 @@ class PersonaSandboxProvider:
             timeout=20,
         )
         response.raise_for_status()
-        inquiry_id = response.json()["data"]["id"]
+        body = response.json()
+        inquiry_id = body["data"]["id"]
+        session_token = ((body.get("meta") or {}).get("session-token")) or ((body.get("meta") or {}).get("session_token"))
         hosted = (
             "https://inquiry.withpersona.com/verify"
             f"?inquiry-id={inquiry_id}&reference-id={user_public_id}"
@@ -246,8 +252,11 @@ class PersonaSandboxProvider:
             "provider": self.name,
             "status": "pending",
             "inquiry_id": inquiry_id,
+            "session_token": session_token,
+            "template_id": settings.PERSONA_TEMPLATE_ID,
             "hosted_flow_url": hosted,
             "environment": "sandbox",
+            "embedded": True,
         }
 
     def status(self, user_public_id: str) -> dict:

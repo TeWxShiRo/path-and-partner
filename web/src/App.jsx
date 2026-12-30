@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, exploreDemo, getToken, login, setToken } from "./api.js";
+import { api, exploreDemo, login, logout, verifyTwoFactor } from "./api.js";
 
 const TABS = [
   ["discover", "Discover"],
@@ -22,14 +22,9 @@ export default function App() {
   const [authMode, setAuthMode] = useState("login");
 
   async function refreshMe() {
-    if (!getToken()) {
-      setMe(null);
-      return;
-    }
     try {
       setMe(await api("/auth/me"));
     } catch {
-      setToken(null);
       setMe(null);
     }
   }
@@ -51,7 +46,7 @@ export default function App() {
     <div className="shell">
       <header className="topbar">
         <div className="brand">Path & Partner</div>
-        <button className="btn secondary" onClick={() => { setToken(null); setMe(null); setAuthMode("login"); setTab("discover"); }}>Sign out</button>
+        <button className="btn secondary" onClick={() => { logout().finally(() => { setMe(null); setAuthMode("login"); setTab("discover"); }); }}>Sign out</button>
       </header>
       <main className="page">
         {error && <p className="error">{error}</p>}
@@ -67,6 +62,7 @@ export default function App() {
             {tab === "hub" && <Hub setError={setError} setNotice={setNotice} />}
             {tab === "me" && <Profile me={me} onSaved={refreshMe} setError={setError} setNotice={setNotice} />}
             {me.is_admin && tab === "me" && <AdminQueue setError={setError} />}
+      {me.is_admin && tab === "me" && <AdminVerifications setError={setError} />}
           </>
         )}
       </main>
@@ -89,16 +85,45 @@ function AuthScreen({ mode, setMode, onAuthed }) {
   const [fullName, setFullName] = useState("");
   const [dob, setDob] = useState("");
   const [error, setError] = useState("");
+  const [challenge, setChallenge] = useState(null);
+  const [code, setCode] = useState("");
+  const [remember, setRemember] = useState(false);
+  const [setup, setSetup] = useState(null);
+  const [recovery, setRecovery] = useState([]);
 
   async function submit(event) {
     event.preventDefault();
     setError("");
     try {
+      if (challenge) {
+        if (setup?.confirmed) {
+          await onAuthed();
+          return;
+        }
+        if (setup && !setup.confirmed) {
+          const confirmed = await api("/auth/2fa/confirm", { method: "POST", body: { challenge_token: challenge, code } });
+          setRecovery(confirmed.recovery_codes || []);
+          setSetup({ ...setup, confirmed: true });
+          return;
+        }
+        await verifyTwoFactor(challenge, code, remember);
+        await onAuthed();
+        return;
+      }
       if (mode === "signup") {
         if (dob && !isAdult(dob)) throw new Error("You must be 18 or older to join.");
         await api("/auth/register", { method: "POST", body: { email, password, full_name: fullName, date_of_birth: dob || null } });
       }
-      await login(email, password);
+      const result = await login(email, password);
+      if (result.two_factor_setup_required) {
+        setChallenge(result.challenge_token);
+        setSetup(await api("/auth/2fa/setup", { method: "POST", body: { challenge_token: result.challenge_token } }));
+        return;
+      }
+      if (result.two_factor_required) {
+        setChallenge(result.challenge_token);
+        return;
+      }
       await onAuthed();
     } catch (err) {
       setError(err.message);
@@ -107,6 +132,7 @@ function AuthScreen({ mode, setMode, onAuthed }) {
 
   return (
     <div className="hero">
+      <p className="brand-title">Path and Partner</p>
       <p className="muted">Values-based discovery, with a private couples hub.</p>
       <h1>Meet people for who they are, not just a photo.</h1>
       <form className="card" onSubmit={submit}>
@@ -119,13 +145,25 @@ function AuthScreen({ mode, setMode, onAuthed }) {
             <input type="date" value={dob} onChange={(e) => setDob(e.target.value)} required />
           </>
         )}
+        {!challenge && <>
         <label>Email</label>
         <input value={email} onChange={(e) => setEmail(e.target.value)} required />
         <label>Password</label>
         <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+        </>}
+        {challenge && <>
+          <h3>{setup ? "Set up two-factor authentication" : "Enter your authenticator code"}</h3>
+          {setup?.qr_data_url && <img src={setup.qr_data_url} alt="Authenticator QR code" width="180" height="180" />}
+          {setup?.secret && <p className="muted">Or enter this key: {setup.secret}</p>}
+          <label>Authenticator or recovery code</label>
+          <input value={code} onChange={(e) => setCode(e.target.value)} required />
+          {!setup && <label><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember this device</label>}
+          {recovery.length > 0 && <p>Save these recovery codes: {recovery.join(", ")}</p>}
+        </>}
+        {mode === "signup" && <p className="muted">Use at least 10 characters, with upper and lower case letters and a number.</p>}
         {error && <p className="error">{error}</p>}
         <div className="row" style={{ marginTop: "1rem" }}>
-          <button className="btn clay" type="submit">{mode === "login" ? "Sign in" : "Sign up"}</button>
+          <button className="btn clay" type="submit">{challenge ? (recovery.length ? "Continue" : "Verify code") : mode === "login" ? "Sign in" : "Sign up"}</button>
           <button className="btn secondary" type="button" onClick={() => setMode(mode === "login" ? "signup" : "login")}>
             {mode === "login" ? "Sign Up" : "Have an account?"}
           </button>
@@ -156,19 +194,82 @@ function isAdult(dob) {
   return age >= 18;
 }
 
+function VerifyId({ onDone, compact }) {
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function start() {
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await api("/verification/start", { method: "POST" });
+      if (result.coming_soon || result.provider === "coming_soon") {
+        setMessage("ID verification is coming soon.");
+        return;
+      }
+      await openPersona(result);
+      setMessage("Verification started. Your badge appears after Persona confirms the check.");
+    } catch (err) {
+      setMessage(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className={compact ? "" : "card"}>
+      {!compact && <h2>Verify your ID</h2>}
+      <p className="muted">Persona sandbox checks your ID. A verified badge shows on your profile after the check completes.</p>
+      {message && <p className="notice">{message}</p>}
+      <div className="row">
+        <button className="btn clay" type="button" disabled={busy} onClick={start}>Verify your ID</button>
+        {onDone && <button className="btn secondary" type="button" onClick={onDone}>Skip for now</button>}
+      </div>
+    </div>
+  );
+}
+
+async function openPersona(result) {
+  if (!result.inquiry_id) {
+    if (result.hosted_flow_url) window.open(result.hosted_flow_url, "_blank", "noopener");
+    return;
+  }
+  const Persona = await loadPersona();
+  const client = new Persona.Client({
+    inquiryId: result.inquiry_id,
+    sessionToken: result.session_token || undefined,
+    environment: "sandbox",
+    onComplete: () => {},
+  });
+  client.open();
+}
+
+function loadPersona() {
+  if (window.Persona) return Promise.resolve(window.Persona);
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://cdn.withpersona.com/dist/persona-v5.0.0.js";
+    script.onload = () => resolve(window.Persona);
+    script.onerror = () => reject(new Error("Persona could not be loaded."));
+    document.head.appendChild(script);
+  });
+}
+
 function Onboarding({ me, onDone }) {
   const [dob, setDob] = useState(me.date_of_birth || "");
   const [error, setError] = useState("");
+  const [verify, setVerify] = useState(false);
   async function save(event) {
     event.preventDefault();
     try {
       if (!isAdult(dob)) throw new Error("You must be 18 or older to join.");
       await api("/auth/me", { method: "PUT", body: { date_of_birth: dob } });
-      await onDone();
+      setVerify(true);
     } catch (err) {
       setError(err.message);
     }
   }
+  if (verify) return <VerifyId onDone={onDone} />;
   return (
     <form className="card" onSubmit={save}>
       <h2>Confirm you are 18+</h2>
@@ -187,12 +288,13 @@ function Discover({ setError, setNotice }) {
   const [recs, setRecs] = useState([]);
   const [ice, setIce] = useState("");
   const [loading, setLoading] = useState(true);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
 
   async function search(event) {
     event?.preventDefault();
     setLoading(true);
     try {
-      const data = await api("/discovery/search/members", { method: "POST", body: { query } });
+      const data = await api("/discovery/search/members", { method: "POST", body: { query, verified_only: verifiedOnly } });
       setHits(data.hits || []);
     } catch (err) {
       setError(err.message);
@@ -203,8 +305,8 @@ function Discover({ setError, setNotice }) {
 
   useEffect(() => {
     search();
-    api("/discovery/recommendations/members").then(setRecs).catch(() => {});
-  }, []);
+    api(`/discovery/recommendations/members?verified_only=${verifiedOnly}`).then(setRecs).catch(() => {});
+  }, [verifiedOnly]);
 
   async function like(publicId) {
     try {
@@ -245,6 +347,7 @@ function Discover({ setError, setNotice }) {
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search values, interests, city" />
           <button className="btn">Search</button>
         </div>
+        <label><input type="checkbox" checked={verifiedOnly} onChange={(e) => setVerifiedOnly(e.target.checked)} /> Verified only</label>
       </form>
       {ice && <p className="card">{ice}</p>}
       {loading && <p className="muted">Loading people…</p>}
@@ -252,7 +355,7 @@ function Discover({ setError, setNotice }) {
       <div className="grid two">
         {cards.map((person) => (
           <article className="card" key={person.public_id}>
-            <h3>{person.display_name}{person.age ? `, ${person.age}` : ""}</h3>
+            <h3>{person.display_name}{person.age ? `, ${person.age}` : ""}{person.verified ? " · Verified" : ""}</h3>
             <p className="muted">{[person.city, person.region].filter(Boolean).join(", ") || "City hidden"}</p>
             <p>{person.bio}</p>
             <div className="chips">{(person.values || []).map((value) => <span className="chip" key={value}>{value}</span>)}</div>
@@ -271,15 +374,17 @@ function Discover({ setError, setNotice }) {
 function Matches({ setError, setTab }) {
   const [matches, setMatches] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
   useEffect(() => {
-    api("/discovery/matches").then(setMatches).catch((err) => setError(err.message)).finally(() => setLoading(false));
-  }, []);
+    api(`/discovery/matches?verified_only=${verifiedOnly}`).then(setMatches).catch((err) => setError(err.message)).finally(() => setLoading(false));
+  }, [verifiedOnly]);
   return (
     <div className="grid two">
+      <label className="card"><input type="checkbox" checked={verifiedOnly} onChange={(e) => setVerifiedOnly(e.target.checked)} /> Verified matches only</label>
       {loading && <p className="muted">Loading matches…</p>}
       {matches.map((person) => (
         <article className="card" key={person.public_id}>
-          <h3>{person.display_name}</h3>
+          <h3>{person.display_name}{person.verified ? " · Verified" : ""}</h3>
           <p>{person.bio}</p>
           <button className="btn secondary" onClick={() => setTab("chat")}>Message</button>
         </article>
@@ -496,6 +601,58 @@ function Hub({ setError, setNotice }) {
   );
 }
 
+function TwoFactorSettings() {
+  const [status, setStatus] = useState(null);
+  const [setup, setSetup] = useState(null);
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [codes, setCodes] = useState([]);
+  const [message, setMessage] = useState("");
+  useEffect(() => { api("/auth/2fa/status").then(setStatus).catch(() => {}); }, []);
+  async function start() {
+    setSetup(await api("/auth/2fa/setup", { method: "POST", body: {} }));
+  }
+  async function confirm() {
+    const result = await api("/auth/2fa/confirm", { method: "POST", body: { code } });
+    setCodes(result.recovery_codes || []);
+    setStatus(await api("/auth/2fa/status"));
+    setMessage("Two-factor authentication is on.");
+  }
+  async function disable() {
+    await api("/auth/2fa/disable", { method: "POST", body: { password, code } });
+    setStatus(await api("/auth/2fa/status"));
+    setMessage("Two-factor authentication is off.");
+  }
+  async function regenerate() {
+    const result = await api("/auth/2fa/recovery", { method: "POST", body: { password, code } });
+    setCodes(result.recovery_codes || []);
+  }
+  return (
+    <div className="card">
+      <h3>Two-factor authentication</h3>
+      <p className="muted">{status?.enabled ? "An authenticator app is required at sign-in." : "Add an authenticator app for sign-in."}</p>
+      <p className="muted">{status?.email_codes_detail}</p>
+      {message && <p className="notice">{message}</p>}
+      {!status?.enabled && !setup && <button className="btn secondary" type="button" onClick={start}>Enable authenticator</button>}
+      {setup && !status?.enabled && <>
+        {setup.qr_data_url && <img src={setup.qr_data_url} alt="Authenticator QR code" width="160" height="160" />}
+        <p className="muted">Key: {setup.secret}</p>
+        <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Authenticator code" />
+        <button className="btn clay" type="button" onClick={confirm}>Confirm authenticator</button>
+      </>}
+      {status?.enabled && <>
+        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" />
+        <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Authenticator code" />
+        <div className="row">
+          <button className="btn secondary" type="button" onClick={regenerate}>Regenerate recovery codes</button>
+          {!status.required && <button className="btn secondary" type="button" onClick={disable}>Disable</button>}
+        </div>
+      </>}
+      {codes.length > 0 && <p>Save these recovery codes: {codes.join(", ")}</p>}
+    </div>
+  );
+}
+
 function Profile({ me, onSaved, setError, setNotice }) {
   const [cities, setCities] = useState([]);
   const [form, setForm] = useState({
@@ -589,14 +746,26 @@ function Profile({ me, onSaved, setError, setNotice }) {
       <input type="file" accept="image/*" onChange={upload} />
       <div className="row" style={{ marginTop: 12 }}>
         <button className="btn clay">Save profile</button>
-        <button className="btn secondary" type="button" onClick={() => api("/verification/start", { method: "POST" }).then((result) => {
-          setStatus(result.status || "pending");
-          if (result.hosted_flow_url) window.open(result.hosted_flow_url, "_blank", "noopener");
-        })}>
-          Start verification
-        </button>
+        <VerifyId compact />
+        <TwoFactorSettings />
       </div>
     </form>
+  );
+}
+
+function AdminVerifications({ setError }) {
+  const [rows, setRows] = useState([]);
+  useEffect(() => {
+    api("/admin/verifications").then(setRows).catch((err) => setError(err.message));
+  }, []);
+  return (
+    <div className="card">
+      <h2>Verification status</h2>
+      {!rows.length && <p className="muted">No members yet.</p>}
+      {rows.map((row) => (
+        <p key={row.public_id}>{row.public_id}: {row.verification_status}</p>
+      ))}
+    </div>
   );
 }
 

@@ -3,6 +3,7 @@
 import secrets
 import sys
 from datetime import date
+from typing import Optional
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -25,7 +26,8 @@ MEMBERS = [
 
 
 def upsert_user(session: Session, email: str, full_name: str, dob: date, admin: bool = False) -> User:
-    user = session.exec(select(User).where(User.email == email)).first()
+    from path_partner import find_user_by_email
+    user = find_user_by_email(session, email)
     if user is None:
         user = User(
             email=email,
@@ -162,7 +164,36 @@ def main() -> None:
             session.add(RelationshipCheckIn(user_id=alex.id, content="Grateful for a slow morning and an honest talk.", type="gratitude"))
             session.commit()
 
+        clean_leftover_test_content(session)
+
     print("Seeded sample members, communities, a match, and a chat.")
+
+
+SEED_POST_TITLES = {"Saturday river loop", "After-walk tea", "Soup swap"}
+SEED_MESSAGES = {"Want to join Saturday's river loop?", "Yes. I'll bring tea for after."}
+SEED_CHECKINS = {"Grateful for a slow morning and an honest talk."}
+
+
+LEFTOVER_MARKERS = ("QA ", "Reverify", "Re-verify", "Verify msg", "Fresh check-in", "Hub check", "SW test", "Check-in d-", "Check-in m-", "QA check-in")
+
+
+def _is_leftover(text: Optional[str]) -> bool:
+    value = text or ""
+    return any(marker in value for marker in LEFTOVER_MARKERS)
+
+
+def clean_leftover_test_content(session: Session) -> None:
+    """Remove leftover test posts, messages, and check-ins without touching member content."""
+    for post in session.exec(select(CommunityPost)).all():
+        if post.title not in SEED_POST_TITLES and (_is_leftover(post.title) or _is_leftover(post.body)):
+            session.delete(post)
+    for message in session.exec(select(ChatMessage)).all():
+        if message.content not in SEED_MESSAGES and _is_leftover(message.content):
+            session.delete(message)
+    for checkin in session.exec(select(RelationshipCheckIn)).all():
+        if checkin.content not in SEED_CHECKINS and _is_leftover(checkin.content):
+            session.delete(checkin)
+    session.commit()
 
 
 if __name__ == "__main__":

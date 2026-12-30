@@ -3,14 +3,15 @@
 # Couples hub plus opt-in discovery, communities, and search.
 # Python 3.11+ | Run: uvicorn path_partner:app --reload
 
-from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Body, Query
+from fastapi import FastAPI, Depends, HTTPException, Request, status, WebSocket, WebSocketDisconnect, Body, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlmodel import SQLModel, Field, create_engine, Session, select
 from pydantic import BaseModel, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from passlib.context import CryptContext
-from jose import JWTError, jwt
+import jwt
+from jwt import InvalidTokenError as JWTError
 from typing import Optional, List, Dict
 from datetime import datetime, date, timedelta, timezone
 from contextlib import asynccontextmanager
@@ -63,7 +64,7 @@ class Settings(BaseSettings):
 
 settings = Settings()
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/token")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/token", auto_error=False)
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -130,9 +131,16 @@ def ensure_schema() -> None:
     global _schema_ready
     if _schema_ready:
         return
+    import security  # noqa: F401
+    import two_factor  # noqa: F401
     SQLModel.metadata.create_all(engine)
     ensure_sqlite_columns()
+    ensure_secret_columns()
     ensure_jwt_secret()
+    protect_existing_users()
+    from security import restore_throttle_store
+    with Session(engine) as session:
+        restore_throttle_store(session)
     _schema_ready = True
 
 def get_session():
@@ -162,13 +170,17 @@ else:
         id: Optional[int] = Field(default=None, primary_key=True)
         public_id: str = Field(default_factory=new_public_id, unique=True, index=True)
         email: str = Field(unique=True, index=True)
+        email_lookup: Optional[str] = Field(default=None, index=True)
         hashed_password: str
         full_name: Optional[str] = None
         date_of_birth: Optional[date] = None
+        dob_secret: Optional[str] = None
         is_active: bool = True
         is_admin: bool = False
         photo_url: Optional[str] = None
         verification_status: str = "unverified"
+        totp_secret: Optional[str] = None
+        totp_enabled: bool = False
         partner_id: Optional[int] = Field(default=None, foreign_key="user.id")
         created_at: datetime = Field(default_factory=utcnow)
 
@@ -259,6 +271,21 @@ class RegisterRequest(BaseModel):
     full_name: Optional[str] = None
     date_of_birth: Optional[date] = None
 
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value: str) -> str:
+        value = (value or "").strip().lower()
+        if len(value) > 254 or "@" not in value:
+            raise ValueError("email is invalid")
+        return value
+
+    @field_validator("password", "full_name")
+    @classmethod
+    def _short_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and len(value) > 200:
+            raise ValueError("value is too long")
+        return value
+
 class AccountUpdate(BaseModel):
     full_name: Optional[str] = None
     date_of_birth: Optional[date] = None
@@ -316,12 +343,59 @@ class ChatMessageCreate(BaseModel):
     message_type: str = "text"
     recipient_id: Optional[int] = None
 
+    @field_validator("content")
+    @classmethod
+    def _content(cls, value: str) -> str:
+        value = (value or "").strip()
+        if not value or len(value) > 4000:
+            raise ValueError("content must be between 1 and 4000 characters")
+        return value
+
 # ====================== AUTH HELPERS ======================
 def verify_password(plain_password, hashed_password):
-    return pwd_context.verify(plain_password, hashed_password)
+    from security import verify_password as verify_secret
+    return verify_secret(plain_password, hashed_password)
 
 def get_password_hash(password):
-    return pwd_context.hash(password)
+    from security import hash_password
+    return hash_password(password)
+
+def find_user_by_email(session: Session, email: str) -> Optional[User]:
+    from security import decrypt_text, email_lookup
+    lookup = email_lookup(email)
+    user = session.exec(select(User).where(User.email_lookup == lookup)).first()
+    if user is None:
+        user = session.exec(select(User).where(User.email == email)).first()
+    return user
+
+def public_photo_url(url: Optional[str]) -> Optional[str]:
+    if url and url.startswith("/uploads/"):
+        return "/media/photos/" + url.rsplit("/", 1)[-1]
+    return url
+
+def plain_email(user: User) -> str:
+    from security import decrypt_text
+    return decrypt_text(user.email) or user.email
+
+def plain_name(user: User) -> Optional[str]:
+    from security import decrypt_text
+    return decrypt_text(user.full_name) if user.full_name else user.full_name
+
+def plain_dob(user: User):
+    from security import decrypt_dob
+    return decrypt_dob(getattr(user, "dob_secret", None), user.date_of_birth)
+
+def protect_user_secrets(user: User) -> None:
+    from security import email_lookup, encrypt_dob, encrypt_text
+    email = plain_email(user)
+    user.email_lookup = email_lookup(email)
+    user.email = encrypt_text(email) or email
+    if user.full_name:
+        user.full_name = encrypt_text(plain_name(user))
+    dob = plain_dob(user)
+    if dob is not None:
+        user.dob_secret = encrypt_dob(dob)
+        user.date_of_birth = None
 
 def jwt_secret() -> str:
     secret = (settings.SECRET_KEY or "").strip()
@@ -342,31 +416,57 @@ def ensure_jwt_secret() -> None:
         settings.SECRET_KEY = row.value
 
 def create_access_token(data: dict):
+    from security import ACCESS_TOKEN_MINUTES
     to_encode = data.copy()
-    expire = utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire})
+    expire = utcnow() + timedelta(minutes=ACCESS_TOKEN_MINUTES)
+    to_encode.update({"exp": expire, "jti": secrets.token_urlsafe(16), "typ": "access"})
     return jwt.encode(to_encode, jwt_secret(), algorithm=settings.ALGORITHM)
 
 def user_from_token(token: str, session: Session) -> Optional[User]:
+    from security import access_revoked
     try:
         payload = jwt.decode(token, jwt_secret(), algorithms=[settings.ALGORITHM])
         email: str = payload.get("sub")
-        if email is None:
+        if email is None or payload.get("typ") not in {None, "access"}:
+            return None
+        if access_revoked(session, payload.get("jti")):
             return None
     except JWTError:
         return None
-    user = session.exec(select(User).where(User.email == email)).first()
+    user = find_user_by_email(session, email)
     if user is None or not user.is_active:
         return None
     return user
 
-async def get_current_user(token: str = Depends(oauth2_scheme), session: Session = Depends(get_session)):
+def issue_session(session: Session, user: User) -> dict:
+    from security import issue_refresh_token
+    return {
+        "access_token": create_access_token(data={"sub": plain_email(user)}),
+        "refresh_token": issue_refresh_token(session, user.id),
+        "token_type": "bearer",
+        "expires_in": 15 * 60,
+    }
+
+def session_response(request: Request, payload: dict):
+    from fastapi.responses import JSONResponse
+    from security import ACCESS_COOKIE, CSRF_COOKIE, REFRESH_COOKIE, cookie_secure
+    csrf = secrets.token_urlsafe(24)
+    response = JSONResponse(payload)
+    secure = cookie_secure(request)
+    response.set_cookie(ACCESS_COOKIE, payload["access_token"], httponly=True, secure=secure, samesite="lax", max_age=15 * 60, path="/")
+    response.set_cookie(REFRESH_COOKIE, payload["refresh_token"], httponly=True, secure=secure, samesite="lax", max_age=7 * 24 * 60 * 60, path="/")
+    response.set_cookie(CSRF_COOKIE, csrf, httponly=False, secure=secure, samesite="lax", max_age=7 * 24 * 60 * 60, path="/")
+    return response
+
+async def get_current_user(request: Request, token: Optional[str] = Depends(oauth2_scheme), session: Session = Depends(get_session)):
+    from security import ACCESS_COOKIE
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    user = user_from_token(token, session)
+    raw = token or request.cookies.get(ACCESS_COOKIE)
+    user = user_from_token(raw, session) if raw else None
     if user is None:
         raise credentials_exception
     return user
@@ -377,6 +477,28 @@ def age_years(dob: date, today: Optional[date] = None) -> int:
     if (today.month, today.day) < (dob.month, dob.day):
         years -= 1
     return years
+
+def ensure_secret_columns() -> None:
+    statements = [
+        'ALTER TABLE "user" ADD COLUMN email_lookup VARCHAR',
+        'ALTER TABLE "user" ADD COLUMN dob_secret VARCHAR',
+        'ALTER TABLE "user" ADD COLUMN totp_secret VARCHAR',
+        'ALTER TABLE "user" ADD COLUMN totp_enabled BOOLEAN DEFAULT 0',
+    ]
+    with engine.begin() as conn:
+        for sql in statements:
+            try:
+                conn.exec_driver_sql(sql)
+            except Exception:
+                pass
+
+def protect_existing_users() -> None:
+    with Session(engine) as session:
+        users = session.exec(select(User)).all()
+        for user in users:
+            protect_user_secrets(user)
+            session.add(user)
+        session.commit()
 
 def ensure_sqlite_columns() -> None:
     """Add new columns on existing SQLite prototype databases."""
@@ -441,6 +563,7 @@ async def lifespan(app: FastAPI):
                 if session.exec(select(User)).first() is None:
                     from scripts.seed import main as seed_demo
                     seed_demo()
+                    protect_existing_users()
     except Exception:
         pass
     yield
@@ -469,33 +592,60 @@ async def json_error_handler(request, exc):
         return JSONResponse({"detail": exc.errors()}, status_code=422)
     return JSONResponse({"detail": "Something went wrong. Please try again."}, status_code=500)
 
-_cors_origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip()]
+_cors_origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip() and origin.strip() != "*"]
+if not _cors_origins:
+    _cors_origins = ["http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:8000", "http://localhost:8000"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_cors_origins or ["*"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    from fastapi.responses import JSONResponse
+    from security import SECURITY_HEADERS
+    length = request.headers.get("content-length")
+    limit = 6_000_000 if request.url.path.endswith("/media/profile-photo") else 1_000_000
+    if length and length.isdigit() and int(length) > limit:
+        return JSONResponse({"detail": "Request body is too large"}, status_code=413)
+    from security import ACCESS_COOKIE, CSRF_COOKIE
+    csrf_exempt = request.url.path.endswith("/verification/webhook")
+    if not csrf_exempt and request.method not in {"GET", "HEAD", "OPTIONS"} and request.cookies.get(ACCESS_COOKIE) and not request.headers.get("authorization"):
+        sent = request.headers.get("x-csrf-token") or ""
+        expected = request.cookies.get(CSRF_COOKIE) or ""
+        if not sent or not secrets.compare_digest(sent, expected):
+            return JSONResponse({"detail": "CSRF check failed"}, status_code=403)
+    response = await call_next(request)
+    for key, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(key, value)
+    return response
 
 # ====================== AUTH ROUTES ======================
 @app.post("/auth/register")
 def register(
     payload: RegisterRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ):
-    email = payload.email
+    from security import audit, check_auth_throttle, client_ip, password_policy_error, record_auth_attempt
+    email = (payload.email or "").strip().lower()
     password = payload.password
     full_name = payload.full_name
     date_of_birth = payload.date_of_birth
+    throttle_key = f"register:{client_ip(request)}"
+    check_auth_throttle(session, throttle_key)
+    record_auth_attempt(session, throttle_key, True)
     if not email or not password:
         raise HTTPException(status_code=422, detail="email and password are required")
-    if len(password.encode("utf-8")) > 72:
-        raise HTTPException(status_code=400, detail="Password must be 72 bytes or fewer")
+    policy = password_policy_error(password)
+    if policy:
+        raise HTTPException(status_code=400, detail=policy)
     if date_of_birth is not None and age_years(date_of_birth) < 18:
         raise HTTPException(status_code=403, detail="You must be 18 or older to join")
-    existing = session.exec(select(User).where(User.email == email)).first()
-    if existing:
+    if find_user_by_email(session, email):
         raise HTTPException(status_code=400, detail="Email already registered")
     user = User(
         email=email,
@@ -505,50 +655,273 @@ def register(
         public_id=new_public_id(),
         is_admin=False,
     )
+    protect_user_secrets(user)
     session.add(user)
     session.commit()
     session.refresh(user)
+    audit(session, "register", user.public_id)
     from integrations import send_email
-    send_email(user.email, "Welcome to Path & Partner", "Your account is ready. Discovery stays off until you opt in.")
-    return {"id": user.id, "email": user.email, "public_id": user.public_id}
+    send_email(plain_email(user), "Welcome to Path & Partner", "Your account is ready. Discovery stays off until you opt in.")
+    return {"id": user.id, "email": plain_email(user), "public_id": user.public_id}
 
 DEMO_MEMBER_EMAIL = "alex@example.com"
+_jwks_cache = {"issuer": "", "keys": [], "fetched_at": 0.0}
+
+def _load_identity_keys(issuer: str) -> list:
+    import time
+    import httpx
+    now = time.time()
+    if _jwks_cache["issuer"] == issuer and _jwks_cache["keys"] and now - _jwks_cache["fetched_at"] < 300:
+        return _jwks_cache["keys"]
+    response = httpx.get(issuer.rstrip("/") + "/keys", timeout=10)
+    response.raise_for_status()
+    keys = response.json().get("keys") or []
+    _jwks_cache.update({"issuer": issuer, "keys": keys, "fetched_at": now})
+    return keys
+
+def published_viewer_ok(request: Request) -> bool:
+    """On the published host, demo login requires the gate's signed-in viewer."""
+    app_id = os.environ.get("CURSOR_APP_ID", "").strip()
+    if not app_id:
+        return True
+    issuer = os.environ.get("CURSOR_APP_IDENTITY_ISSUER", "").strip()
+    token = request.headers.get("x-cursor-identity-v2") or request.headers.get("x-cursor-identity") or ""
+    if not issuer or not token:
+        return False
+    try:
+        header = jwt.get_unverified_header(token)
+        key = next(item for item in _load_identity_keys(issuer) if item.get("kid") == header.get("kid"))
+        claims = jwt.decode(token, jwt.PyJWK.from_dict(key).key, algorithms=["RS256"], audience=app_id, issuer=issuer)
+    except Exception:
+        return False
+    return bool(claims.get("sub"))
 
 @app.post("/auth/demo")
-def demo_login(session: Session = Depends(get_session)):
-    """Sign in as the seeded sample member so the owner can browse without registering."""
-    user = session.exec(select(User).where(User.email == DEMO_MEMBER_EMAIL)).first()
+def demo_login(request: Request, session: Session = Depends(get_session)):
+    """Sign in as the seeded sample member. Published requests must carry the gate identity."""
+    if not published_viewer_ok(request):
+        raise HTTPException(status_code=401, detail="Sign in to explore the demo")
+    user = find_user_by_email(session, DEMO_MEMBER_EMAIL)
     if user is None:
         from scripts.seed import main as seed_demo
         seed_demo()
-        user = session.exec(select(User).where(User.email == DEMO_MEMBER_EMAIL)).first()
+        user = find_user_by_email(session, DEMO_MEMBER_EMAIL)
     if user is None or not user.is_active:
         raise HTTPException(status_code=503, detail="Demo member is not available")
-    access_token = create_access_token(data={"sub": user.email})
-    return {"access_token": access_token, "token_type": "bearer"}
+    protect_user_secrets(user)
+    session.add(user)
+    session.commit()
+    from security import audit
+    audit(session, "demo_login", user.public_id)
+    return session_response(request, issue_session(session, user))
 
 @app.post("/auth/token")
-def login(form_data: OAuth2PasswordRequestForm = Depends(), session: Session = Depends(get_session)):
-    user = session.exec(select(User).where(User.email == form_data.username)).first()
+def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), session: Session = Depends(get_session)):
+    from security import audit, check_auth_throttle, client_ip, password_needs_rehash, record_auth_attempt
+    email = (form_data.username or "").strip().lower()
+    throttle_key = f"login:{email}:{client_ip(request)}"
+    check_auth_throttle(session, throttle_key)
+    user = find_user_by_email(session, email)
     if not user or len(form_data.password.encode("utf-8")) > 72 or not verify_password(form_data.password, user.hashed_password):
+        record_auth_attempt(session, throttle_key, False)
+        audit(session, "login", None, "failed")
         raise HTTPException(status_code=400, detail="Incorrect email or password")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Inactive user")
-    access_token = create_access_token(data={"sub": user.email})
-    return {"access_token": access_token, "token_type": "bearer"}
+    record_auth_attempt(session, throttle_key, True)
+    if password_needs_rehash(user.hashed_password):
+        user.hashed_password = get_password_hash(form_data.password)
+    protect_user_secrets(user)
+    session.add(user)
+    session.commit()
+    audit(session, "login", user.public_id)
+    from two_factor import DEVICE_COOKIE, device_cookie_ok, require_second_factor
+    remembered = device_cookie_ok(request.cookies.get(DEVICE_COOKIE), user.id, jwt_secret())
+    if require_second_factor(user) and not remembered:
+        challenge = create_two_factor_challenge(user)
+        if user.is_admin and not user.totp_enabled:
+            return {"two_factor_setup_required": True, "challenge_token": challenge}
+        return {"two_factor_required": True, "challenge_token": challenge}
+    return session_response(request, issue_session(session, user))
+
+def create_two_factor_challenge(user: User) -> str:
+    expire = utcnow() + timedelta(minutes=5)
+    return jwt.encode({"sub": plain_email(user), "typ": "2fa", "exp": expire}, jwt_secret(), algorithm=settings.ALGORITHM)
+
+def user_from_challenge(token: str, session: Session) -> User:
+    try:
+        payload = jwt.decode(token, jwt_secret(), algorithms=[settings.ALGORITHM])
+    except JWTError:
+        raise HTTPException(status_code=401, detail="Two-factor challenge expired")
+    if payload.get("typ") != "2fa" or not payload.get("sub"):
+        raise HTTPException(status_code=401, detail="Two-factor challenge expired")
+    user = find_user_by_email(session, payload["sub"])
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=401, detail="Two-factor challenge expired")
+    return user
+
+class TwoFactorChallenge(BaseModel):
+    challenge_token: Optional[str] = None
+    code: Optional[str] = None
+    password: Optional[str] = None
+    remember_device: bool = False
+
+def two_factor_user(payload: TwoFactorChallenge, request: Request, session: Session) -> User:
+    if payload.challenge_token:
+        return user_from_challenge(payload.challenge_token, session)
+    from security import ACCESS_COOKIE
+    raw = request.cookies.get(ACCESS_COOKIE)
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        raw = auth.split(" ", 1)[1]
+    user = user_from_token(raw, session) if raw else None
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sign in again to change two-factor authentication")
+    return user
+
+@app.post("/auth/2fa/setup")
+def setup_two_factor(payload: TwoFactorChallenge, request: Request, session: Session = Depends(get_session)):
+    from two_factor import new_totp_secret, provisioning_uri, qr_data_url, store_secret
+    user = two_factor_user(payload, request, session)
+    secret = new_totp_secret()
+    user.totp_secret = store_secret(secret)
+    user.totp_enabled = False
+    session.add(user)
+    session.commit()
+    uri = provisioning_uri(plain_email(user), secret)
+    return {"otpauth_url": uri, "qr_data_url": qr_data_url(uri), "secret": secret}
+
+@app.post("/auth/2fa/confirm")
+def confirm_two_factor(payload: TwoFactorChallenge, request: Request, session: Session = Depends(get_session)):
+    from two_factor import read_secret, replace_recovery_codes, verify_totp
+    user = two_factor_user(payload, request, session)
+    secret = read_secret(user.totp_secret)
+    if not verify_totp(secret or "", payload.code or ""):
+        raise HTTPException(status_code=400, detail="Invalid authenticator code")
+    user.totp_enabled = True
+    session.add(user)
+    session.commit()
+    codes = replace_recovery_codes(session, user.id)
+    response = {"enabled": True, "recovery_codes": codes}
+    if payload.challenge_token:
+        from fastapi.responses import JSONResponse
+        session_payload = issue_session(session, user)
+        session_payload.update(response)
+        return session_response(request, session_payload)
+    return response
+
+@app.post("/auth/2fa/verify")
+def verify_two_factor(payload: TwoFactorChallenge, request: Request, session: Session = Depends(get_session)):
+    from security import check_auth_throttle, client_ip, record_auth_attempt
+    from two_factor import DEVICE_COOKIE, DEVICE_DAYS, consume_recovery_code, device_cookie_value, read_secret, verify_totp
+    if not payload.challenge_token:
+        raise HTTPException(status_code=401, detail="Two-factor challenge expired")
+    user = user_from_challenge(payload.challenge_token, session)
+    throttle_key = f"2fa:{user.id}:{client_ip(request)}"
+    check_auth_throttle(session, throttle_key)
+    code = (payload.code or "").strip()
+    secret = read_secret(user.totp_secret)
+    ok = verify_totp(secret or "", code) or consume_recovery_code(session, user.id, code.lower())
+    if not ok:
+        record_auth_attempt(session, throttle_key, False)
+        raise HTTPException(status_code=400, detail="Invalid authenticator code")
+    record_auth_attempt(session, throttle_key, True)
+    response = session_response(request, issue_session(session, user))
+    if payload.remember_device:
+        from security import cookie_secure
+        response.set_cookie(DEVICE_COOKIE, device_cookie_value(user.id, jwt_secret()), httponly=True, secure=cookie_secure(request), samesite="lax", max_age=DEVICE_DAYS * 24 * 60 * 60, path="/")
+    return response
+
+@app.post("/auth/2fa/disable")
+def disable_two_factor(payload: TwoFactorChallenge, request: Request, session: Session = Depends(get_session)):
+    from two_factor import read_secret, verify_totp
+    user = two_factor_user(payload, request, session)
+    if user.is_admin:
+        raise HTTPException(status_code=403, detail="Admin accounts must keep two-factor authentication")
+    if not payload.password or not verify_password(payload.password, user.hashed_password):
+        raise HTTPException(status_code=401, detail="Re-enter your password to change two-factor authentication")
+    if not verify_totp(read_secret(user.totp_secret) or "", payload.code or ""):
+        raise HTTPException(status_code=400, detail="Invalid authenticator code")
+    user.totp_enabled = False
+    user.totp_secret = None
+    session.add(user)
+    session.commit()
+    return {"enabled": False}
+
+@app.post("/auth/2fa/recovery")
+def regenerate_recovery(payload: TwoFactorChallenge, request: Request, session: Session = Depends(get_session)):
+    from two_factor import read_secret, replace_recovery_codes, verify_totp
+    user = two_factor_user(payload, request, session)
+    if not payload.password or not verify_password(payload.password, user.hashed_password):
+        raise HTTPException(status_code=401, detail="Re-enter your password to change two-factor authentication")
+    if not verify_totp(read_secret(user.totp_secret) or "", payload.code or ""):
+        raise HTTPException(status_code=400, detail="Invalid authenticator code")
+    return {"recovery_codes": replace_recovery_codes(session, user.id)}
+
+@app.get("/auth/2fa/status")
+def two_factor_status(request: Request, session: Session = Depends(get_session)):
+    user = two_factor_user(TwoFactorChallenge(), request, session)
+    return {
+        "enabled": bool(user.totp_enabled),
+        "required": bool(user.is_admin),
+        "email_codes_enabled": False,
+        "email_codes_detail": "Email codes stay off until Postmark is set up.",
+    }
+
+@app.post("/auth/2fa/email")
+def email_two_factor_code():
+    raise HTTPException(status_code=503, detail="Email codes stay off until Postmark is set up.")
+
+class RefreshRequest(BaseModel):
+    refresh_token: Optional[str] = None
+
+@app.get("/auth/csrf")
+def csrf_token(request: Request):
+    from fastapi.responses import JSONResponse
+    from security import CSRF_COOKIE, cookie_secure
+    token = request.cookies.get(CSRF_COOKIE) or secrets.token_urlsafe(24)
+    response = JSONResponse({"csrf_token": token})
+    response.set_cookie(CSRF_COOKIE, token, httponly=False, secure=cookie_secure(request), samesite="lax", path="/")
+    return response
+
+@app.post("/auth/refresh")
+def refresh_session(request: Request, payload: RefreshRequest, session: Session = Depends(get_session)):
+    from security import REFRESH_COOKIE, rotate_refresh_token
+    raw = payload.refresh_token or request.cookies.get(REFRESH_COOKIE)
+    if not raw:
+        raise HTTPException(status_code=401, detail="Refresh token is invalid")
+    row = rotate_refresh_token(session, raw)
+    user = session.get(User, row.user_id)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=401, detail="Refresh token is invalid")
+    return session_response(request, issue_session(session, user))
+
+@app.post("/auth/logout")
+def logout(request: Request, payload: RefreshRequest, session: Session = Depends(get_session)):
+    from fastapi.responses import JSONResponse
+    from security import ACCESS_COOKIE, CSRF_COOKIE, REFRESH_COOKIE, audit, revoke_refresh_token
+    raw = payload.refresh_token or request.cookies.get(REFRESH_COOKIE)
+    if raw:
+        revoke_refresh_token(session, raw)
+    audit(session, "logout")
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(ACCESS_COOKIE, path="/")
+    response.delete_cookie(REFRESH_COOKIE, path="/")
+    response.delete_cookie(CSRF_COOKIE, path="/")
+    return response
 
 @app.get("/auth/me")
 def read_me(current_user: User = Depends(get_current_user)):
     return {
         "id": current_user.id,
         "public_id": current_user.public_id,
-        "email": current_user.email,
-        "full_name": current_user.full_name,
-        "date_of_birth": current_user.date_of_birth.isoformat() if current_user.date_of_birth else None,
+        "email": plain_email(current_user),
+        "full_name": plain_name(current_user),
+        "date_of_birth": plain_dob(current_user).isoformat() if plain_dob(current_user) else None,
         "is_active": current_user.is_active,
         "partner_id": current_user.partner_id,
         "is_admin": current_user.is_admin,
-        "photo_url": current_user.photo_url,
+        "photo_url": public_photo_url(current_user.photo_url),
         "verification_status": current_user.verification_status,
     }
 
@@ -564,6 +937,8 @@ def update_me(
         if age_years(payload.date_of_birth) < 18:
             raise HTTPException(status_code=403, detail="You must be 18 or older")
         current_user.date_of_birth = payload.date_of_birth
+        current_user.dob_secret = None
+    protect_user_secrets(current_user)
     session.add(current_user)
     session.commit()
     session.refresh(current_user)
@@ -612,15 +987,36 @@ def list_milestones(current_user: User = Depends(get_current_user), session: Ses
 # ====================== SPIRITUAL ROUTES ======================
 @app.post("/spiritual/entries")
 def create_spiritual(payload: SpiritualEntryCreate, current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
-    entry = SpiritualEntry(**payload.model_dump(), user_id=current_user.id)
+    from security import decrypt_text, encrypt_text
+    data = payload.model_dump()
+    data["title"] = encrypt_text(data.get("title"))
+    data["content"] = encrypt_text(data.get("content"))
+    entry = SpiritualEntry(**data, user_id=current_user.id)
     session.add(entry)
     session.commit()
     session.refresh(entry)
-    return entry
+    return {
+        "id": entry.id,
+        "title": decrypt_text(entry.title),
+        "content": decrypt_text(entry.content),
+        "entry_type": entry.entry_type,
+        "created_at": entry.created_at.isoformat(),
+    }
 
 @app.get("/spiritual/entries")
 def list_spiritual(current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
-    return session.exec(select(SpiritualEntry).where(SpiritualEntry.user_id == current_user.id)).all()
+    from security import decrypt_text
+    rows = session.exec(select(SpiritualEntry).where(SpiritualEntry.user_id == current_user.id)).all()
+    return [
+        {
+            "id": row.id,
+            "title": decrypt_text(row.title),
+            "content": decrypt_text(row.content),
+            "entry_type": row.entry_type,
+            "created_at": row.created_at.isoformat(),
+        }
+        for row in rows
+    ]
 
 # ====================== CRYPTO ROUTES ======================
 @app.post("/crypto/wallets")
@@ -651,15 +1047,24 @@ def list_xr(current_user: User = Depends(get_current_user), session: Session = D
 # ====================== HEALTH ROUTES ======================
 @app.post("/health/logs")
 def log_health(payload: HealthLogCreate, current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
-    log = HealthLog(**payload.model_dump(), user_id=current_user.id)
+    from security import decrypt_text, encrypt_text
+    data = payload.model_dump()
+    data["value"] = encrypt_text(data.get("value"))
+    data["notes"] = encrypt_text(data.get("notes"))
+    log = HealthLog(**data, user_id=current_user.id)
     session.add(log)
     session.commit()
     session.refresh(log)
-    return log
+    return {"id": log.id, "metric_type": log.metric_type, "value": decrypt_text(log.value), "notes": decrypt_text(log.notes)}
 
 @app.get("/health/logs")
 def list_health(current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
-    return session.exec(select(HealthLog).where(HealthLog.user_id == current_user.id)).all()
+    from security import decrypt_text
+    rows = session.exec(select(HealthLog).where(HealthLog.user_id == current_user.id)).all()
+    return [
+        {"id": row.id, "metric_type": row.metric_type, "value": decrypt_text(row.value), "notes": decrypt_text(row.notes)}
+        for row in rows
+    ]
 
 # ====================== CHAT (WebSocket + persistence) ======================
 class ConnectionManager:
@@ -869,8 +1274,22 @@ app.include_router(search_router)
 app.include_router(social_router)
 app.include_router(recommendations_router)
 
-_uploads = writable_directory("uploads", "/tmp/path-partner-uploads")
-app.mount("/uploads", StaticFiles(directory=str(_uploads)), name="uploads")
+_uploads = writable_directory("uploads", "/tmp/path-partner-uploads")  # nosec B108
+
+@app.get("/media/photos/{name}")
+def profile_photo(name: str, current_user: User = Depends(get_current_user)):
+    from fastapi.responses import FileResponse
+    safe = Path(name).name
+    if safe != name or ".." in name:
+        raise HTTPException(status_code=404, detail="Not found")
+    path = (_uploads / safe).resolve()
+    if _uploads.resolve() not in path.parents or not path.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(path)
+
+@app.get("/uploads/{name}")
+def blocked_upload(name: str):
+    raise HTTPException(status_code=404, detail="Not found")
 _web_dist = Path("web/dist")
 
 def _web_file(name: str) -> Path:
@@ -916,4 +1335,4 @@ def web_icon_512():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("path_partner:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("path_partner:app", host="0.0.0.0", port=8000, reload=True)  # nosec B104

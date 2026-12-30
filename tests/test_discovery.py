@@ -21,7 +21,7 @@ def test_age_gate_blocks_underage_and_missing_dob(client):
 
     blocked_register = client.post(
         "/auth/register",
-        json={"email": "teen@example.com", "password": "password123", "date_of_birth": "2012-01-01"},
+        json={"email": "teen@example.com", "password": "Password123", "date_of_birth": "2012-01-01"},
     )
     assert blocked_register.status_code == 403
     register_user(client, "teen@example.com")

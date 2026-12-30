@@ -3,7 +3,9 @@ import {
   SafeAreaView, ScrollView, Text, TextInput, TouchableOpacity, View, StyleSheet,
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
+import { Linking } from "react-native";
 import * as Notifications from "expo-notifications";
+import * as SecureStore from "expo-secure-store";
 
 const API = process.env.EXPO_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
@@ -50,6 +52,14 @@ export default function App() {
   const [fullName, setFullName] = useState("");
   const [dob, setDob] = useState("");
   const [authMode, setAuthMode] = useState("login");
+  const [challenge, setChallenge] = useState("");
+  const [code, setCode] = useState("");
+  const [remember, setRemember] = useState(false);
+  const [setup, setSetup] = useState(null);
+  const [recovery, setRecovery] = useState([]);
+  const [verifyStep, setVerifyStep] = useState(false);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [verifyNote, setVerifyNote] = useState("");
   const [error, setError] = useState("");
   const [hits, setHits] = useState([]);
   const [matches, setMatches] = useState([]);
@@ -73,7 +83,45 @@ export default function App() {
       });
       const data = await readBody(response);
       if (!response.ok) throw new Error(errorMessage(data, response));
+      if (data.two_factor_required || data.two_factor_setup_required) {
+        setChallenge(data.challenge_token);
+        if (data.two_factor_setup_required) {
+          setSetup(await api("/auth/2fa/setup", { method: "POST", body: { challenge_token: data.challenge_token } }));
+        }
+        return;
+      }
+      await SecureStore.setItemAsync("pp_token", data.access_token);
+      if (data.refresh_token) await SecureStore.setItemAsync("pp_refresh", data.refresh_token);
       setToken(data.access_token);
+      setMe(await api("/auth/me", { token: data.access_token }));
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function finishTwoFactor() {
+    setError("");
+    try {
+      if (setup && !recovery.length) {
+        const confirmed = await api("/auth/2fa/confirm", { method: "POST", body: { challenge_token: challenge, code } });
+        setRecovery(confirmed.recovery_codes || []);
+        if (confirmed.access_token) {
+          await SecureStore.setItemAsync("pp_token", confirmed.access_token);
+          setToken(confirmed.access_token);
+        }
+        return;
+      }
+      const response = await fetch(`${API}/api/auth/2fa/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ challenge_token: challenge, code, remember_device: remember }),
+      });
+      const data = await readBody(response);
+      if (!response.ok) throw new Error(errorMessage(data, response));
+      await SecureStore.setItemAsync("pp_token", data.access_token);
+      if (data.refresh_token) await SecureStore.setItemAsync("pp_refresh", data.refresh_token);
+      setToken(data.access_token);
+      setChallenge("");
       setMe(await api("/auth/me", { token: data.access_token }));
     } catch (err) {
       setError(err.message);
@@ -96,6 +144,8 @@ export default function App() {
       const response = await fetch(`${API}/api/auth/demo`, { method: "POST" });
       const data = await readBody(response);
       if (!response.ok) throw new Error(errorMessage(data, response));
+      await SecureStore.setItemAsync("pp_token", data.access_token);
+      if (data.refresh_token) await SecureStore.setItemAsync("pp_refresh", data.refresh_token);
       setToken(data.access_token);
       setMe(await api("/auth/me", { token: data.access_token }));
     } catch (err) {
@@ -104,33 +154,67 @@ export default function App() {
   }
 
   useEffect(() => {
+    SecureStore.getItemAsync("pp_token").then((saved) => {
+      if (saved) setToken(saved);
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (!token) return;
-    api("/discovery/search/members", { method: "POST", body: { query: "" }, token }).then((data) => setHits(data.hits || [])).catch((err) => setError(err.message));
-    api("/discovery/matches", { token }).then(setMatches).catch(() => {});
+    api("/discovery/search/members", { method: "POST", body: { query: "", verified_only: verifiedOnly }, token }).then((data) => setHits(data.hits || [])).catch((err) => setError(err.message));
+    api(`/discovery/matches?verified_only=${verifiedOnly}`, { token }).then(setMatches).catch(() => {});
     api("/communities", { token }).then(setCommunities).catch(() => {});
     api("/relationships/checkins", { token }).then(setCheckins).catch(() => {});
     Notifications.getExpoPushTokenAsync().then((result) => {
       api("/notifications/token", { method: "POST", body: { token: result.data }, token }).catch(() => {});
     }).catch(() => {});
-  }, [token]);
+  }, [token, verifiedOnly]);
+
+  async function startVerification() {
+    setVerifyNote("");
+    try {
+      const result = await api("/verification/start", { method: "POST", token });
+      if (result.coming_soon) {
+        setVerifyNote("ID verification is coming soon.");
+        return;
+      }
+      if (result.hosted_flow_url) await Linking.openURL(result.hosted_flow_url);
+      setVerifyNote("Verification started. Your badge appears after Persona confirms the check.");
+    } catch (err) {
+      setVerifyNote(err.message);
+    }
+  }
 
   const tabs = useMemo(() => ["discover", "matches", "chat", "groups", "hub", "me"], []);
 
   if (!me) {
     return (
       <SafeAreaView style={styles.screen}>
-        <Text style={styles.title}>Path & Partner</Text>
+        <Text style={styles.title}>Path and Partner</Text>
         {authMode === "signup" && (
           <>
             <TextInput style={styles.input} placeholder="Name" value={fullName} onChangeText={setFullName} />
             <TextInput style={styles.input} placeholder="Date of birth YYYY-MM-DD" value={dob} onChangeText={setDob} />
           </>
         )}
+        {!challenge && <>
         <TextInput style={styles.input} placeholder="Email" autoCapitalize="none" value={email} onChangeText={setEmail} />
         <TextInput style={styles.input} placeholder="Password" secureTextEntry value={password} onChangeText={setPassword} />
+        </>}
+        {challenge ? <>
+          <Text style={styles.input}>{setup ? "Set up two-factor authentication" : "Enter your authenticator code"}</Text>
+          {setup?.secret ? <Text style={styles.input}>Key: {setup.secret}</Text> : null}
+          <TextInput style={styles.input} placeholder="Authenticator or recovery code" value={code} onChangeText={setCode} />
+          {!setup && (
+            <TouchableOpacity style={styles.button} onPress={() => setRemember(!remember)}>
+              <Text style={styles.buttonText}>{remember ? "This device will be remembered" : "Remember this device"}</Text>
+            </TouchableOpacity>
+          )}
+          {recovery.length ? <Text style={styles.input}>Save these recovery codes: {recovery.join(", ")}</Text> : null}
+        </> : null}
         {error ? <Text style={styles.error}>{error}</Text> : null}
-        <TouchableOpacity style={styles.button} onPress={authMode === "signup" ? signUp : signIn}>
-          <Text style={styles.buttonText}>{authMode === "signup" ? "Sign up" : "Sign in"}</Text>
+        <TouchableOpacity style={styles.button} onPress={challenge ? (recovery.length ? async () => { setChallenge(""); setMe(await api("/auth/me", { token })); } : finishTwoFactor) : authMode === "signup" ? signUp : signIn}>
+          <Text style={styles.buttonText}>{challenge ? "Verify code" : authMode === "signup" ? "Sign up" : "Sign in"}</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.button} onPress={() => setAuthMode(authMode === "login" ? "signup" : "login")}>
           <Text style={styles.buttonText}>{authMode === "login" ? "Sign Up" : "Have an account?"}</Text>
@@ -154,6 +238,7 @@ export default function App() {
           try {
             await api("/auth/me", { method: "PUT", body: { date_of_birth: dob }, token });
             setMe(await api("/auth/me", { token }));
+            setVerifyStep(true);
           } catch (err) {
             setError(err.message);
           }
@@ -165,13 +250,35 @@ export default function App() {
     );
   }
 
+  if (verifyStep) {
+    return (
+      <SafeAreaView style={styles.screen}>
+        <Text style={styles.title}>Verify your ID</Text>
+        <Text style={styles.input}>Persona sandbox checks your ID. A verified badge shows after the check completes.</Text>
+        {verifyNote ? <Text style={styles.error}>{verifyNote}</Text> : null}
+        <TouchableOpacity style={styles.button} onPress={startVerification}>
+          <Text style={styles.buttonText}>Verify your ID</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.button} onPress={() => setVerifyStep(false)}>
+          <Text style={styles.buttonText}>Skip for now</Text>
+        </TouchableOpacity>
+        <StatusBar style="dark" />
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
         {error ? <Text style={styles.error}>{error}</Text> : null}
+        {tab === "discover" && (
+          <TouchableOpacity style={styles.button} onPress={() => setVerifiedOnly(!verifiedOnly)}>
+            <Text style={styles.buttonText}>{verifiedOnly ? "Showing verified only" : "Show verified only"}</Text>
+          </TouchableOpacity>
+        )}
         {tab === "discover" && hits.map((person) => (
           <View key={person.public_id} style={styles.card}>
-            <Text style={styles.cardTitle}>{person.display_name}</Text>
+            <Text style={styles.cardTitle}>{person.display_name}{person.verified ? " · Verified" : ""}</Text>
             <Text>{person.bio}</Text>
             <TouchableOpacity style={styles.button} onPress={() => api("/discovery/likes", { method: "POST", body: { public_id: person.public_id }, token })}>
               <Text style={styles.buttonText}>Like</Text>
@@ -180,7 +287,7 @@ export default function App() {
         ))}
         {tab === "matches" && matches.map((person) => (
           <TouchableOpacity key={person.public_id} style={styles.card} onPress={() => { setActive(person.user_id); setTab("chat"); }}>
-            <Text style={styles.cardTitle}>{person.display_name}</Text>
+            <Text style={styles.cardTitle}>{person.display_name}{person.verified ? " · Verified" : ""}</Text>
           </TouchableOpacity>
         ))}
         {tab === "chat" && (
@@ -222,10 +329,30 @@ export default function App() {
         {tab === "me" && (
           <View style={styles.card}>
             <Text>{me.email}</Text>
-            <Text>Verification: {me.verification_status}</Text>
-            <TouchableOpacity style={styles.button} onPress={() => api("/verification/start", { method: "POST", token })}>
-              <Text style={styles.buttonText}>Start verification</Text>
+            <Text>Verification: {me.verification_status}{me.verification_status === "verified" ? " · Verified" : ""}</Text>
+            {verifyNote ? <Text>{verifyNote}</Text> : null}
+            <TouchableOpacity style={styles.button} onPress={startVerification}>
+              <Text style={styles.buttonText}>Verify your ID</Text>
             </TouchableOpacity>
+            <TouchableOpacity style={styles.button} onPress={async () => {
+              const started = await api("/auth/2fa/setup", { method: "POST", body: {}, token });
+              setSetup(started);
+              setVerifyNote(`Authenticator key: ${started.secret}`);
+            }}>
+              <Text style={styles.buttonText}>Enable authenticator</Text>
+            </TouchableOpacity>
+            {setup?.secret ? (
+              <>
+                <TextInput style={styles.input} placeholder="Authenticator code" value={code} onChangeText={setCode} />
+                <TouchableOpacity style={styles.button} onPress={async () => {
+                  const confirmed = await api("/auth/2fa/confirm", { method: "POST", body: { code }, token });
+                  setRecovery(confirmed.recovery_codes || []);
+                  setVerifyNote(`Recovery codes: ${(confirmed.recovery_codes || []).join(", ")}`);
+                }}>
+                  <Text style={styles.buttonText}>Confirm authenticator</Text>
+                </TouchableOpacity>
+              </>
+            ) : null}
           </View>
         )}
       </ScrollView>
@@ -244,7 +371,7 @@ export default function App() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: "#f6f1e8" },
   content: { padding: 16, paddingBottom: 80 },
-  title: { fontSize: 28, margin: 16 },
+  title: { fontSize: 36, margin: 16, fontWeight: "700" },
   input: { backgroundColor: "white", borderRadius: 12, padding: 12, marginVertical: 6 },
   button: { backgroundColor: "#b4533a", borderRadius: 999, padding: 12, marginTop: 8, alignItems: "center" },
   buttonText: { color: "white" },

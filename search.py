@@ -18,7 +18,7 @@ from discovery import (
     public_member_card,
     require_adult,
 )
-from path_partner import User, age_years, get_current_user, get_session, settings, utcnow
+from path_partner import User, age_years, get_current_user, get_session, plain_dob, settings, utcnow
 
 FORBIDDEN_INDEX_FIELDS = {
     "email",
@@ -147,6 +147,7 @@ class MemberSearchRequest(BaseModel):
     radius_km: int = 50
     page: int = 0
     hits_per_page: int = 20
+    verified_only: bool = False
 
     @field_validator("age_min", "age_max")
     @classmethod
@@ -283,7 +284,7 @@ def serialize_member(user: User, profile: DiscoveryProfile) -> Optional[Dict[str
         "values": profile.values or [],
         "interests": profile.interests or [],
         "relationship_intent": profile.relationship_intent,
-        "age": age_years(user.date_of_birth),
+        "age": age_years(plain_dob(user)),
         "preferred_age_min": profile.preferred_age_min,
         "preferred_age_max": profile.preferred_age_max,
         "visibility": "discoverable",
@@ -502,7 +503,7 @@ def _text_match(query: str, *fields: Any) -> bool:
 
 def db_search_members(session: Session, viewer: User, payload: MemberSearchRequest) -> List[dict]:
     blocked = blocked_user_ids(session, viewer.id)
-    viewer_age = age_years(viewer.date_of_birth)
+    viewer_age = age_years(plain_dob(viewer))
     origin_city_id = payload.city_id
     if payload.near_me and not origin_city_id:
         profile = session.exec(select(DiscoveryProfile).where(DiscoveryProfile.user_id == viewer.id)).first()
@@ -516,7 +517,7 @@ def db_search_members(session: Session, viewer: User, payload: MemberSearchReque
             continue
         if not member_is_searchable(user, profile):
             continue
-        age = age_years(user.date_of_birth)
+        age = age_years(plain_dob(user))
         if age < payload.age_min or age > payload.age_max:
             continue
         if not (profile.preferred_age_min <= viewer_age <= profile.preferred_age_max):
@@ -597,7 +598,7 @@ def db_search_communities(session: Session, payload: CommunitySearchRequest, vie
 
 def _rehydrate_members(session: Session, viewer: User, hits: List[dict], payload: MemberSearchRequest) -> List[dict]:
     blocked = blocked_user_ids(session, viewer.id)
-    viewer_age = age_years(viewer.date_of_birth)
+    viewer_age = age_years(plain_dob(viewer))
     cards = []
     for hit in hits:
         object_id = str(hit.get("objectID") or "")
@@ -610,7 +611,7 @@ def _rehydrate_members(session: Session, viewer: User, hits: List[dict], payload
         profile = session.exec(select(DiscoveryProfile).where(DiscoveryProfile.user_id == user.id)).first()
         if not member_is_searchable(user, profile):
             continue
-        age = age_years(user.date_of_birth)
+        age = age_years(plain_dob(user))
         if age < payload.age_min or age > payload.age_max:
             continue
         if not (profile.preferred_age_min <= viewer_age <= profile.preferred_age_max):
@@ -666,6 +667,8 @@ def search_members(
             source = "database"
     else:
         hits = db_search_members(session, current_user, payload)
+    if payload.verified_only:
+        hits = [hit for hit in hits if hit.get("verified")]
     return {"source": source, "hits": hits, "page": payload.page}
 
 

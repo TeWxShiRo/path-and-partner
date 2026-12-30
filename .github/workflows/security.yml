@@ -1,0 +1,22 @@
+name: security
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test-and-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r requirements.txt argon2-cffi pillow pytest bandit pip-audit
+      - name: Tests
+        run: python -m pytest -q
+      - name: Bandit
+        run: bandit -q -ll -r path_partner.py security.py social.py discovery.py search.py recommendations.py integrations.py
+      - name: pip-audit
+        run: pip-audit --disable-pip

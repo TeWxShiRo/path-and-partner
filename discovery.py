@@ -162,9 +162,11 @@ def blocked_user_ids(session: Session, user_id: int) -> Set[int]:
 
 
 def require_adult(user: User) -> int:
-    if user.date_of_birth is None:
+    from path_partner import plain_dob
+    dob = plain_dob(user)
+    if dob is None:
         raise HTTPException(status_code=403, detail="Date of birth is required for discovery")
-    age = age_years(user.date_of_birth)
+    age = age_years(dob)
     if age < MIN_ADULT_AGE:
         raise HTTPException(status_code=403, detail="Discovery is limited to adults 18+")
     from path_partner import settings
@@ -191,7 +193,8 @@ def profile_completeness(profile: DiscoveryProfile) -> int:
 
 
 def member_is_searchable(user: User, profile: Optional[DiscoveryProfile]) -> bool:
-    if profile is None or user.date_of_birth is None:
+    from path_partner import plain_dob
+    if profile is None or plain_dob(user) is None:
         return False
     if not user.is_active:
         return False
@@ -199,24 +202,28 @@ def member_is_searchable(user: User, profile: Optional[DiscoveryProfile]) -> boo
         return False
     if getattr(profile, "moderation_status", "approved") != "approved":
         return False
-    return age_years(user.date_of_birth) >= MIN_ADULT_AGE
+    from path_partner import plain_dob
+    return age_years(plain_dob(user)) >= MIN_ADULT_AGE
 
 
 def public_member_card(user: User, profile: DiscoveryProfile) -> dict:
+    from path_partner import plain_dob
     city = city_public(profile.city_id) if profile.location_opt_in else None
     return {
         "user_id": user.id,
         "public_id": user.public_id,
         "display_name": profile.display_name,
-        "photo_url": profile.photo_url or user.photo_url,
+        "photo_url": __import__("path_partner").public_photo_url(profile.photo_url or user.photo_url),
         "bio": profile.bio,
         "values": profile.values or [],
         "interests": profile.interests or [],
         "relationship_intent": profile.relationship_intent,
-        "age": age_years(user.date_of_birth) if user.date_of_birth else None,
+        "age": age_years(plain_dob(user)) if plain_dob(user) else None,
         "city": city["city"] if city else None,
         "region": city["region"] if city else None,
         "country": city["country"] if city else None,
+        "verification_status": user.verification_status,
+        "verified": user.verification_status == "verified",
     }
 
 
@@ -278,7 +285,7 @@ def get_my_profile(current_user: User = Depends(get_current_user), session: Sess
         "preferred_age_min": profile.preferred_age_min,
         "preferred_age_max": profile.preferred_age_max,
         "city": city_public(profile.city_id),
-        "photo_url": profile.photo_url,
+        "photo_url": __import__("path_partner").public_photo_url(profile.photo_url),
         "moderation_status": profile.moderation_status,
     }
 
@@ -291,6 +298,9 @@ def upsert_profile(
 ):
     if payload.date_of_birth is not None:
         current_user.date_of_birth = payload.date_of_birth
+        current_user.dob_secret = None
+        from path_partner import protect_user_secrets
+        protect_user_secrets(current_user)
         session.add(current_user)
     require_adult(current_user)
     if payload.preferred_age_min > payload.preferred_age_max:

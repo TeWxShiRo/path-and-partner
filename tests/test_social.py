@@ -24,11 +24,13 @@ def test_report_block_and_admin_queue(client):
     _, target, _ = _adult(client, "target@example.com", "Target")
     register_user(client, "admin@example.com", date_of_birth="1985-01-01")
     with Session(engine) as session:
-        admin = session.exec(select(User).where(User.email == "admin@example.com")).first()
+        from path_partner import find_user_by_email
+        admin = find_user_by_email(session, "admin@example.com")
         admin.is_admin = True
         session.add(admin)
         session.commit()
-    admin_headers, _ = auth_header(client, "admin@example.com")
+    from tests.test_persona_flow import _admin_header
+    admin_headers, _ = _admin_header(client, "admin@example.com")
 
     created = client.post(
         "/reports",
@@ -81,7 +83,8 @@ def test_community_posts_and_flagged_moderation(client):
     set_text_moderator(None)
 
     with Session(engine) as session:
-        admin_user = session.exec(select(User).where(User.email == "poster@example.com")).first()
+        from path_partner import find_user_by_email
+        admin_user = find_user_by_email(session, "poster@example.com")
         admin_user.is_admin = True
         session.add(admin_user)
         session.commit()
@@ -113,9 +116,11 @@ def test_verification_stub_and_console_email(client, capsys):
     created = register_user(client, "verify@example.com", date_of_birth="1991-02-02")
     headers, _ = auth_header(client, "verify@example.com")
     status = client.get("/verification/status", headers=headers)
-    assert status.json()["provider"] == "manual"
+    assert status.json()["provider"] == "coming_soon"
     started = client.post("/verification/start", headers=headers)
-    assert started.json()["status"] == "pending"
+    assert started.json()["coming_soon"] is True
+    assert started.json()["detail"] == "ID verification is coming soon."
+    assert client.get("/verification/status", headers=headers).json()["status"] == "unverified"
     captured = capsys.readouterr()
     assert "Welcome to Path & Partner" in captured.out
     assert created["email"] == "verify@example.com"
@@ -124,7 +129,7 @@ def test_verification_stub_and_console_email(client, capsys):
 def test_underage_registration_is_rejected(client):
     response = client.post(
         "/auth/register",
-        json={"email": "minor@example.com", "password": "password123", "date_of_birth": "2015-01-01"},
+        json={"email": "minor@example.com", "password": "Password123", "date_of_birth": "2015-01-01"},
     )
     assert response.status_code == 403
 
@@ -136,4 +141,4 @@ def test_integrations_degrade_without_keys(client):
     assert get_image_moderator().moderate("/tmp/x.jpg")["provider"] == "noop"
     assert send_email("a@example.com", "Hi", "Body")["provider"] == "console"
     url = store_image("avatar.jpg", b"fake-image", "image/jpeg")
-    assert url.startswith("/uploads/")
+    assert url.startswith("/media/photos/")

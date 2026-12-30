@@ -116,13 +116,27 @@ def runtime_database_url(url: str) -> str:
         return "sqlite:////tmp/path_partner.db"
     return url
 
+_database_url = normalize_database_url(runtime_database_url(settings.DATABASE_URL))
 engine = create_engine(
-    normalize_database_url(runtime_database_url(settings.DATABASE_URL)),
+    _database_url,
     echo=False,
-    connect_args={"check_same_thread": False} if settings.DATABASE_URL.startswith("sqlite") else {},
+    pool_pre_ping=True,
+    connect_args={"check_same_thread": False} if _database_url.startswith("sqlite") else {},
 )
+_schema_ready = False
+
+def ensure_schema() -> None:
+    """Create tables on demand. Hosted startups can skip lifespan, and signup must still write."""
+    global _schema_ready
+    if _schema_ready:
+        return
+    SQLModel.metadata.create_all(engine)
+    ensure_sqlite_columns()
+    ensure_jwt_secret()
+    _schema_ready = True
 
 def get_session():
+    ensure_schema()
     with Session(engine) as session:
         yield session
 
@@ -413,9 +427,7 @@ async def lifespan(app: FastAPI):
     from integrations import init_sentry
     init_sentry()
     try:
-        SQLModel.metadata.create_all(engine)
-        ensure_sqlite_columns()
-        ensure_jwt_secret()
+        ensure_schema()
     except Exception:
         pass
     from search import configure_search_indexes, process_search_outbox
@@ -440,6 +452,23 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+@app.middleware("http")
+async def accept_api_prefix(request, call_next):
+    path = request.scope.get("path", "")
+    if path.startswith("/api/") and path != "/api":
+        request.scope["path"] = path[4:]
+    return await call_next(request)
+
+@app.exception_handler(Exception)
+async def json_error_handler(request, exc):
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.responses import JSONResponse
+    if isinstance(exc, HTTPException):
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+    if isinstance(exc, RequestValidationError):
+        return JSONResponse({"detail": exc.errors()}, status_code=422)
+    return JSONResponse({"detail": "Something went wrong. Please try again."}, status_code=500)
+
 _cors_origins = [origin.strip() for origin in settings.CORS_ORIGINS.split(",") if origin.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -461,6 +490,8 @@ def register(
     date_of_birth = payload.date_of_birth
     if not email or not password:
         raise HTTPException(status_code=422, detail="email and password are required")
+    if len(password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="Password must be 72 bytes or fewer")
     if date_of_birth is not None and age_years(date_of_birth) < 18:
         raise HTTPException(status_code=403, detail="You must be 18 or older to join")
     existing = session.exec(select(User).where(User.email == email)).first()
@@ -481,10 +512,25 @@ def register(
     send_email(user.email, "Welcome to Path & Partner", "Your account is ready. Discovery stays off until you opt in.")
     return {"id": user.id, "email": user.email, "public_id": user.public_id}
 
+DEMO_MEMBER_EMAIL = "alex@example.com"
+
+@app.post("/auth/demo")
+def demo_login(session: Session = Depends(get_session)):
+    """Sign in as the seeded sample member so the owner can browse without registering."""
+    user = session.exec(select(User).where(User.email == DEMO_MEMBER_EMAIL)).first()
+    if user is None:
+        from scripts.seed import main as seed_demo
+        seed_demo()
+        user = session.exec(select(User).where(User.email == DEMO_MEMBER_EMAIL)).first()
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=503, detail="Demo member is not available")
+    access_token = create_access_token(data={"sub": user.email})
+    return {"access_token": access_token, "token_type": "bearer"}
+
 @app.post("/auth/token")
 def login(form_data: OAuth2PasswordRequestForm = Depends(), session: Session = Depends(get_session)):
     user = session.exec(select(User).where(User.email == form_data.username)).first()
-    if not user or not verify_password(form_data.password, user.hashed_password):
+    if not user or len(form_data.password.encode("utf-8")) > 72 or not verify_password(form_data.password, user.hashed_password):
         raise HTTPException(status_code=400, detail="Incorrect email or password")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Inactive user")

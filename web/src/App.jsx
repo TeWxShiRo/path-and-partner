@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, getToken, login, setToken } from "./api.js";
+import { api, exploreDemo, getToken, login, setToken } from "./api.js";
 
 const TABS = [
   ["discover", "Discover"],
@@ -51,7 +51,7 @@ export default function App() {
     <div className="shell">
       <header className="topbar">
         <div className="brand">Path & Partner</div>
-        <button className="btn secondary" onClick={() => { setToken(null); setMe(null); }}>Sign out</button>
+        <button className="btn secondary" onClick={() => { setToken(null); setMe(null); setAuthMode("login"); setTab("discover"); }}>Sign out</button>
       </header>
       <main className="page">
         {error && <p className="error">{error}</p>}
@@ -120,17 +120,28 @@ function AuthScreen({ mode, setMode, onAuthed }) {
           </>
         )}
         <label>Email</label>
-        <input value={email} onChange={(e) => setEmail(e.target.value)} />
+        <input value={email} onChange={(e) => setEmail(e.target.value)} required />
         <label>Password</label>
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
         {error && <p className="error">{error}</p>}
         <div className="row" style={{ marginTop: "1rem" }}>
           <button className="btn clay" type="submit">{mode === "login" ? "Sign in" : "Sign up"}</button>
           <button className="btn secondary" type="button" onClick={() => setMode(mode === "login" ? "signup" : "login")}>
-            {mode === "login" ? "Need an account?" : "Have an account?"}
+            {mode === "login" ? "Sign Up" : "Have an account?"}
           </button>
         </div>
-        <p className="muted">Create an account or sign in with your email.</p>
+        <button className="btn secondary" type="button" style={{ marginTop: "0.8rem", width: "100%" }} onClick={async () => {
+          setError("");
+          try {
+            await exploreDemo();
+            await onAuthed();
+          } catch (err) {
+            setError(err.message);
+          }
+        }}>
+          Explore demo
+        </button>
+        <p className="muted">Explore demo opens a seeded sample member so you can browse profiles, matches, chat, communities, and the couples hub.</p>
       </form>
     </div>
   );

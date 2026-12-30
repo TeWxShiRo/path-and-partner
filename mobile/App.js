@@ -7,17 +7,37 @@ import * as Notifications from "expo-notifications";
 
 const API = process.env.EXPO_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
+function apiPath(path) {
+  if (path.startsWith("/api/") || path === "/api") return path;
+  return `/api${path}`;
+}
+
+async function readBody(response) {
+  const text = await response.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("The server returned an unreadable response. Please try again.");
+  }
+}
+
+function errorMessage(data, response) {
+  const detail = data?.detail || data?.error || response.statusText || "Request failed";
+  return typeof detail === "string" ? detail : JSON.stringify(detail);
+}
+
 async function api(path, { method = "GET", body, token } = {}) {
   const headers = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body) headers["Content-Type"] = "application/json";
-  const response = await fetch(`${API}${path}`, {
+  const response = await fetch(`${API}${apiPath(path)}`, {
     method,
     headers,
     body: body ? JSON.stringify(body) : undefined,
   });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.detail || "Request failed");
+  const data = await readBody(response);
+  if (!response.ok) throw new Error(errorMessage(data, response));
   return data;
 }
 
@@ -27,6 +47,9 @@ export default function App() {
   const [tab, setTab] = useState("discover");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [dob, setDob] = useState("");
+  const [authMode, setAuthMode] = useState("login");
   const [error, setError] = useState("");
   const [hits, setHits] = useState([]);
   const [matches, setMatches] = useState([]);
@@ -43,13 +66,36 @@ export default function App() {
       const form = new URLSearchParams();
       form.set("username", email);
       form.set("password", password);
-      const response = await fetch(`${API}/auth/token`, {
+      const response = await fetch(`${API}/api/auth/token`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: form,
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Login failed");
+      const data = await readBody(response);
+      if (!response.ok) throw new Error(errorMessage(data, response));
+      setToken(data.access_token);
+      setMe(await api("/auth/me", { token: data.access_token }));
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function signUp() {
+    setError("");
+    try {
+      await api("/auth/register", { method: "POST", body: { email, password, full_name: fullName, date_of_birth: dob || null } });
+      await signIn();
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function exploreDemo() {
+    setError("");
+    try {
+      const response = await fetch(`${API}/api/auth/demo`, { method: "POST" });
+      const data = await readBody(response);
+      if (!response.ok) throw new Error(errorMessage(data, response));
       setToken(data.access_token);
       setMe(await api("/auth/me", { token: data.access_token }));
     } catch (err) {
@@ -74,10 +120,46 @@ export default function App() {
     return (
       <SafeAreaView style={styles.screen}>
         <Text style={styles.title}>Path & Partner</Text>
+        {authMode === "signup" && (
+          <>
+            <TextInput style={styles.input} placeholder="Name" value={fullName} onChangeText={setFullName} />
+            <TextInput style={styles.input} placeholder="Date of birth YYYY-MM-DD" value={dob} onChangeText={setDob} />
+          </>
+        )}
         <TextInput style={styles.input} placeholder="Email" autoCapitalize="none" value={email} onChangeText={setEmail} />
         <TextInput style={styles.input} placeholder="Password" secureTextEntry value={password} onChangeText={setPassword} />
         {error ? <Text style={styles.error}>{error}</Text> : null}
-        <TouchableOpacity style={styles.button} onPress={signIn}><Text style={styles.buttonText}>Sign in</Text></TouchableOpacity>
+        <TouchableOpacity style={styles.button} onPress={authMode === "signup" ? signUp : signIn}>
+          <Text style={styles.buttonText}>{authMode === "signup" ? "Sign up" : "Sign in"}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.button} onPress={() => setAuthMode(authMode === "login" ? "signup" : "login")}>
+          <Text style={styles.buttonText}>{authMode === "login" ? "Sign Up" : "Have an account?"}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.button} onPress={exploreDemo}>
+          <Text style={styles.buttonText}>Explore demo</Text>
+        </TouchableOpacity>
+        <StatusBar style="dark" />
+      </SafeAreaView>
+    );
+  }
+
+  if (!me.date_of_birth) {
+    return (
+      <SafeAreaView style={styles.screen}>
+        <Text style={styles.title}>Confirm you are 18+</Text>
+        <TextInput style={styles.input} placeholder="Date of birth YYYY-MM-DD" value={dob} onChangeText={setDob} />
+        {error ? <Text style={styles.error}>{error}</Text> : null}
+        <TouchableOpacity style={styles.button} onPress={async () => {
+          setError("");
+          try {
+            await api("/auth/me", { method: "PUT", body: { date_of_birth: dob }, token });
+            setMe(await api("/auth/me", { token }));
+          } catch (err) {
+            setError(err.message);
+          }
+        }}>
+          <Text style={styles.buttonText}>Continue</Text>
+        </TouchableOpacity>
         <StatusBar style="dark" />
       </SafeAreaView>
     );

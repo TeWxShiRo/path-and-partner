@@ -9,6 +9,27 @@ export function setToken(token) {
   else localStorage.removeItem(TOKEN_KEY);
 }
 
+function apiPath(path) {
+  if (path.startsWith("/api/") || path === "/api") return path;
+  return `/api${path}`;
+}
+
+async function readBody(response) {
+  const text = await response.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("The server returned an unreadable response. Please try again.");
+  }
+}
+
+function errorMessage(data, response) {
+  const detail = data?.detail || data?.error || response.statusText || "Request failed";
+  if (detail === "sign_in_required") return "Please sign in again, then retry.";
+  return typeof detail === "string" ? detail : JSON.stringify(detail);
+}
+
 export async function api(path, { method = "GET", body, form } = {}) {
   const headers = {};
   const token = getToken();
@@ -20,13 +41,9 @@ export async function api(path, { method = "GET", body, form } = {}) {
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
   }
-  const response = await fetch(path, { method, headers, body: payload });
-  const text = await response.text();
-  const data = text ? JSON.parse(text) : null;
-  if (!response.ok) {
-    const detail = data?.detail || response.statusText;
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
-  }
+  const response = await fetch(apiPath(path), { method, headers, body: payload, credentials: "include" });
+  const data = await readBody(response);
+  if (!response.ok) throw new Error(errorMessage(data, response));
   return data;
 }
 
@@ -34,13 +51,22 @@ export async function login(email, password) {
   const form = new URLSearchParams();
   form.set("username", email);
   form.set("password", password);
-  const response = await fetch("/auth/token", {
+  const response = await fetch("/api/auth/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: form,
+    credentials: "include",
   });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.detail || "Login failed");
+  const data = await readBody(response);
+  if (!response.ok) throw new Error(errorMessage(data, response));
+  setToken(data.access_token);
+  return data;
+}
+
+export async function exploreDemo() {
+  const response = await fetch("/api/auth/demo", { method: "POST", credentials: "include" });
+  const data = await readBody(response);
+  if (!response.ok) throw new Error(errorMessage(data, response));
   setToken(data.access_token);
   return data;
 }

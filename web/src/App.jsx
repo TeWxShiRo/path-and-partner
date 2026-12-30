@@ -130,7 +130,14 @@ function AuthScreen({ mode, setMode, onAuthed }) {
             {mode === "login" ? "Need an account?" : "Have an account?"}
           </button>
         </div>
-        <p className="muted">Demo: alex@example.com / password123 after seeding.</p>
+        <p className="muted">Sample demo logins, password password123:</p>
+        <div className="row">
+          {["alex@example.com", "blair@example.com", "admin@example.com"].map((demo) => (
+            <button key={demo} className="btn secondary" type="button" onClick={() => { setEmail(demo); setPassword("password123"); }}>
+              {demo.split("@")[0]}
+            </button>
+          ))}
+        </div>
       </form>
     </div>
   );
@@ -175,14 +182,18 @@ function Discover({ setError, setNotice }) {
   const [hits, setHits] = useState([]);
   const [recs, setRecs] = useState([]);
   const [ice, setIce] = useState("");
+  const [loading, setLoading] = useState(true);
 
   async function search(event) {
     event?.preventDefault();
+    setLoading(true);
     try {
       const data = await api("/discovery/search/members", { method: "POST", body: { query } });
       setHits(data.hits || []);
     } catch (err) {
       setError(err.message);
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -192,19 +203,32 @@ function Discover({ setError, setNotice }) {
   }, []);
 
   async function like(publicId) {
-    const result = await api("/discovery/likes", { method: "POST", body: { public_id: publicId } });
-    setError("");
-    setNotice(result.matched ? "It's a match. Open Matches to say hello." : "Like saved.");
+    try {
+      const result = await api("/discovery/likes", { method: "POST", body: { public_id: publicId } });
+      setError("");
+      setNotice(result.matched ? "It's a match. Open Matches to say hello." : "Like saved.");
+    } catch (err) {
+      setError(err.message);
+    }
   }
 
   async function report(publicId) {
-    await api("/reports", { method: "POST", body: { target_type: "member", target_id: publicId, reason: "inappropriate", also_block: true } });
-    setHits((rows) => rows.filter((row) => row.public_id !== publicId));
+    try {
+      await api("/reports", { method: "POST", body: { target_type: "member", target_id: publicId, reason: "inappropriate", also_block: true } });
+      setHits((rows) => rows.filter((row) => row.public_id !== publicId));
+      setNotice("Report sent and profile blocked.");
+    } catch (err) {
+      setError(err.message);
+    }
   }
 
   async function suggest(publicId) {
-    const data = await api("/ai/icebreaker", { method: "POST", body: { public_id: publicId } });
-    setIce(data.icebreaker);
+    try {
+      const data = await api("/ai/icebreaker", { method: "POST", body: { public_id: publicId } });
+      setIce(data.icebreaker);
+    } catch (err) {
+      setError(err.message);
+    }
   }
 
   const cards = hits.length ? hits : recs;
@@ -212,12 +236,15 @@ function Discover({ setError, setNotice }) {
     <>
       <form className="card" onSubmit={search}>
         <h2>Discover</h2>
+        <p className="muted">Sample members are loaded for this demo. Search uses the local database unless Algolia keys are set.</p>
         <div className="row">
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search values, interests, city" />
           <button className="btn">Search</button>
         </div>
       </form>
       {ice && <p className="card">{ice}</p>}
+      {loading && <p className="muted">Loading people…</p>}
+      {!loading && !cards.length && <p className="card">No one matches yet. Try a broader search or finish your profile.</p>}
       <div className="grid two">
         {cards.map((person) => (
           <article className="card" key={person.public_id}>
@@ -239,11 +266,13 @@ function Discover({ setError, setNotice }) {
 
 function Matches({ setError, setTab }) {
   const [matches, setMatches] = useState([]);
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
-    api("/discovery/matches").then(setMatches).catch((err) => setError(err.message));
+    api("/discovery/matches").then(setMatches).catch((err) => setError(err.message)).finally(() => setLoading(false));
   }, []);
   return (
     <div className="grid two">
+      {loading && <p className="muted">Loading matches…</p>}
       {matches.map((person) => (
         <article className="card" key={person.public_id}>
           <h3>{person.display_name}</h3>
@@ -295,6 +324,7 @@ function Chat({ me, setError }) {
     <div className="grid two">
       <div className="card">
         <h2>Conversations</h2>
+        {!people.length && <p className="muted">No conversations yet. Match with someone, then say hello.</p>}
         {people.map(([id, label]) => (
           <button key={id} className="btn secondary" style={{ display: "block", width: "100%", marginBottom: 8 }} onClick={() => openChat(id)}>
             {label}
@@ -303,11 +333,13 @@ function Chat({ me, setError }) {
       </div>
       <div className="card">
         <h2>Chat</h2>
+        {!active && <p className="muted">Choose a match to open a private conversation.</p>}
         <div className="chatlog">
           {messages.map((msg) => (
             <div key={msg.id} className={`bubble ${msg.sender_id === me.id ? "me" : ""}`}>{msg.content}</div>
           ))}
         </div>
+        {active && !messages.length && <p className="muted">No messages yet. Start with something kind.</p>}
         {active && (
           <form className="row" onSubmit={send} style={{ marginTop: 12 }}>
             <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Write a private message" />
@@ -363,6 +395,7 @@ function Community({ setError, setNotice }) {
           <button className="btn">Create</button>
         </div>
       </form>
+      {!communities.length && <p className="card">No communities yet. Create the first circle.</p>}
       <div className="grid two">
         {communities.map((community) => (
           <article className="card" key={community.public_id}>
@@ -376,6 +409,7 @@ function Community({ setError, setNotice }) {
       {active && (
         <div className="card">
           <h3>{active.name} posts</h3>
+          {!posts.length && <p className="muted">No posts yet. Share the first note.</p>}
           {posts.map((post) => (
             <article key={post.public_id}>
               <strong>{post.title}</strong>
@@ -571,6 +605,7 @@ function AdminQueue({ setError }) {
   return (
     <div className="card">
       <h2>Admin review queue</h2>
+      {!reports.length && <p className="muted">The review queue is empty.</p>}
       {reports.map((report) => (
         <div key={report.id} className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
           <span>{report.source}: {report.target_type} {report.reason} ({report.status})</span>

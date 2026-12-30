@@ -20,7 +20,7 @@ Path and Partner keeps account, chat, and private hub data behind the app login.
 - Email, name, date of birth, health logs, and journal text are encrypted before they are stored. New values use the `enc:v1:` prefix and `FIELD_ENCRYPTION_KEY`, or `SECRET_KEY` when that field key is unset.
 - Auth and admin actions are written to an audit log without passwords, tokens, or message text.
 - Secrets are read from the environment. Explore demo stays available, and on the published app it requires the Grok Bot signed-in viewer.
-- CI runs the test suite and Bandit.
+- CI runs the test suite, Bandit, pip-audit, and npm audit for the web and mobile packages.
 - Optional TOTP two-factor authentication uses an authenticator app. The TOTP secret is encrypted at rest. Recovery codes are hashed and work once.
 - Sign-in asks for a second factor when it is enabled. Admin accounts must set up an authenticator before they receive a session.
 - Two-factor code attempts are rate limited. A remembered device is stored in a signed HttpOnly cookie.
@@ -38,6 +38,6 @@ The job decrypts values written with the previous key, rewrites them with the cu
 ## Remaining risks
 
 - The Persona webhook still depends on the signature secret and on the published app being reachable by that provider.
-- Pillow 13.0.0 is flagged for an ImageMath crash. This app does not call ImageMath, and Pillow 13.1.0 is not released yet.
+- Pillow 13.0.0 is flagged for CVE-2026-137940, an ImageMath divide-by-minus-one crash. This app re-encodes profile photos and never calls ImageMath. Pillow 13.1.0 is scheduled for January 2, 2027, and is not released yet, so CI ignores only that advisory until a fixed release exists.
 - Dependency audits should be re-run when packages change. This file does not replace a hosted penetration test.
 - On a host with an ephemeral disk, the throttle mirror file is lost on restart. The published Postgres database remains the durable lockout store.

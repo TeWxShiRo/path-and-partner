@@ -7,6 +7,7 @@ os.close(_fd)
 os.environ["DATABASE_URL"] = f"sqlite:///{_DB_PATH}"
 os.environ["SECRET_KEY"] = "unit-test-secret-key-please-change"
 os.environ["ENVIRONMENT"] = "test"
+os.environ["THROTTLE_STORE"] = os.path.join(tempfile.gettempdir(), "path-partner-test-throttle.json")
 os.environ["CORS_ORIGINS"] = "*"
 for _key in (
     "ALGOLIA_APP_ID",

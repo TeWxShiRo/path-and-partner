@@ -10,3 +10,5 @@ web/dist/
 .pglite/
 
 web/.vite/
+mobile/node_modules/
+mobile/.expo/

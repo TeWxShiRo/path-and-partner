@@ -193,7 +193,51 @@ class ManualIdentityProvider:
         return {
             "provider": self.name,
             "status": "pending",
-            "detail": "Manual review stub. A paid provider such as Persona or Veriff can replace this later.",
+            "detail": "Manual review stub. Persona sandbox is used when sandbox keys are set.",
+        }
+
+    def status(self, user_public_id: str) -> dict:
+        return {"provider": self.name, "status": "pending"}
+
+
+class PersonaSandboxProvider:
+    name = "persona"
+
+    def start(self, user_public_id: str) -> dict:
+        key = settings.PERSONA_API_KEY or ""
+        if not key.startswith("persona_sandbox"):
+            return ManualIdentityProvider().start(user_public_id)
+        if (settings.PERSONA_ENVIRONMENT or "sandbox").lower() != "sandbox":
+            raise RuntimeError("Only Persona sandbox mode is enabled")
+        response = httpx.post(
+            "https://api.withpersona.com/api/v1/inquiries",
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Persona-Version": "2023-01-05",
+                "Content-Type": "application/json",
+            },
+            json={
+                "data": {
+                    "attributes": {
+                        "inquiry-template-id": settings.PERSONA_TEMPLATE_ID,
+                        "reference-id": user_public_id,
+                    }
+                }
+            },
+            timeout=20,
+        )
+        response.raise_for_status()
+        inquiry_id = response.json()["data"]["id"]
+        hosted = (
+            "https://inquiry.withpersona.com/verify"
+            f"?inquiry-id={inquiry_id}&reference-id={user_public_id}"
+        )
+        return {
+            "provider": self.name,
+            "status": "pending",
+            "inquiry_id": inquiry_id,
+            "hosted_flow_url": hosted,
+            "environment": "sandbox",
         }
 
     def status(self, user_public_id: str) -> dict:
@@ -201,8 +245,22 @@ class ManualIdentityProvider:
 
 
 def get_identity_provider() -> IdentityProvider:
-    provider = (settings.IDENTITY_PROVIDER or "manual").lower()
-    if provider in {"persona", "veriff"}:
-        # Paid providers are intentionally not integrated.
-        return ManualIdentityProvider()
+    key = settings.PERSONA_API_KEY or ""
+    if key.startswith("persona_sandbox") and settings.PERSONA_TEMPLATE_ID:
+        return PersonaSandboxProvider()
     return ManualIdentityProvider()
+
+
+def verify_persona_signature(raw_body: bytes, header: str) -> bool:
+    secret = settings.PERSONA_WEBHOOK_SECRET
+    if not secret or not header:
+        return False
+    import hashlib
+    import hmac
+    parts = dict(item.split("=", 1) for item in header.split(",") if "=" in item)
+    timestamp = parts.get("t")
+    signature = parts.get("v1")
+    if not timestamp or not signature:
+        return False
+    expected = hmac.new(secret.encode(), f"{timestamp}.".encode() + raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)

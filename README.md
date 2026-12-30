@@ -38,9 +38,9 @@ The API docs stay at http://127.0.0.1:8000/docs.
 | `ENVIRONMENT` | No | `development` (default) or `production` |
 | `SECRET_KEY` | Yes in production | JWT signing secret. If unset outside production, the app creates and stores one |
 | `DATABASE_URL` | No | Defaults to `sqlite:///./path_partner.db` |
-| `CORS_ORIGINS` | No | Comma-separated origins. Defaults to `*` |
+| `CORS_ORIGINS` | No | Comma-separated origins. Defaults to local web origins |
 | `ADMIN_EMAIL` | No | Unused. Registration never grants admin access |
-| `ALGOLIA_APP_ID` | No | Algolia application ID |
+| `ALGOLIA_APP_ID` | No | Algolia application ID. Defaults to `II1D9M225U`. Stay on the Free plan |
 | `ALGOLIA_ADMIN_API_KEY` | No | Server-only write/settings key |
 | `ALGOLIA_SEARCH_API_KEY` | No | Server-only search key used by the FastAPI proxy |
 | `ALGOLIA_INDEX_PREFIX` | No | Optional prefix such as `dev_` |
@@ -60,7 +60,12 @@ The API docs stay at http://127.0.0.1:8000/docs.
 | `S3_SECRET_ACCESS_KEY` | No | Object storage secret |
 | `S3_REGION` | No | Defaults to `auto` |
 | `S3_PUBLIC_BASE_URL` | No | Public URL prefix for uploaded images |
-| `IDENTITY_PROVIDER` | No | `manual` stub. Persona/Veriff are not integrated |
+| `IDENTITY_PROVIDER` | No | `manual` unless Persona sandbox keys are set |
+| `PERSONA_API_KEY` | No | Persona sandbox API key only (`persona_sandbox_...`) |
+| `PERSONA_TEMPLATE_ID` | No | Persona inquiry template ID |
+| `PERSONA_WEBHOOK_SECRET` | No | Persona webhook signing secret |
+| `PERSONA_ENVIRONMENT` | No | Must stay `sandbox`. Production keys are refused |
+| `DISCOVERY_REQUIRE_VERIFICATION` | No | When `true`, discovery requires verified identity |
 
 If Algolia keys are missing, search uses the database. If email keys are missing, messages print to the console. If storage keys are missing, photos save under `uploads/`. No secrets belong in git.
 
@@ -73,10 +78,21 @@ Algolia and moderation tests do not call paid APIs.
 ## Privacy
 Never indexed or sent to LLM prompts: health logs, journals, private chat, wallets, emails, passwords, date of birth, contact info, or exact location. Icebreakers use public display name, bio, values, and interests only.
 
+## Mobile app
+```bash
+cd mobile
+npm install
+EXPO_PUBLIC_API_URL=http://127.0.0.1:8000 npx expo start
+```
+Open the project in Expo Go. Push tokens register with `/notifications/token` when Expo can issue one. Do not submit to app stores from this repo.
+
+## Identity verification
+Persona runs only in sandbox. Use a `persona_sandbox_` API key, a template ID, and a webhook pointed at `/verification/webhook`. To switch to live later, get Persona production approval and billing first, then replace the sandbox key. This app currently refuses production keys.
+
 ## Deferred
-- Native phone apps
-- Live Algolia, OpenAI, Anthropic, Sentry, email, and R2 keys
-- Paid identity providers
+- App Store and Play Store accounts
+- Live Persona verification and billing
+- Live keys until they are added
 - Algolia Insights / Recommend
 
 ## License

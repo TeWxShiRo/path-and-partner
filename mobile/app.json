@@ -1,0 +1,21 @@
+{
+  "expo": {
+    "name": "Path & Partner",
+    "slug": "path-and-partner",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "pathpartner",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.pathandpartner.mobile"
+    },
+    "android": {
+      "package": "app.pathandpartner.mobile"
+    },
+    "plugins": [
+      "expo-notifications",
+      "expo-asset"
+    ]
+  }
+}

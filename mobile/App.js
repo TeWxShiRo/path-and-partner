@@ -1,0 +1,175 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  SafeAreaView, ScrollView, Text, TextInput, TouchableOpacity, View, StyleSheet,
+} from "react-native";
+import { StatusBar } from "expo-status-bar";
+import * as Notifications from "expo-notifications";
+
+const API = process.env.EXPO_PUBLIC_API_URL || "http://127.0.0.1:8000";
+
+async function api(path, { method = "GET", body, token } = {}) {
+  const headers = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body) headers["Content-Type"] = "application/json";
+  const response = await fetch(`${API}${path}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.detail || "Request failed");
+  return data;
+}
+
+export default function App() {
+  const [token, setToken] = useState("");
+  const [me, setMe] = useState(null);
+  const [tab, setTab] = useState("discover");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [hits, setHits] = useState([]);
+  const [matches, setMatches] = useState([]);
+  const [communities, setCommunities] = useState([]);
+  const [draft, setDraft] = useState("");
+  const [active, setActive] = useState(null);
+  const [messages, setMessages] = useState([]);
+  const [checkin, setCheckin] = useState("");
+  const [checkins, setCheckins] = useState([]);
+
+  async function signIn() {
+    setError("");
+    try {
+      const form = new URLSearchParams();
+      form.set("username", email);
+      form.set("password", password);
+      const response = await fetch(`${API}/auth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: form,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Login failed");
+      setToken(data.access_token);
+      setMe(await api("/auth/me", { token: data.access_token }));
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  useEffect(() => {
+    if (!token) return;
+    api("/discovery/search/members", { method: "POST", body: { query: "" }, token }).then((data) => setHits(data.hits || [])).catch((err) => setError(err.message));
+    api("/discovery/matches", { token }).then(setMatches).catch(() => {});
+    api("/communities", { token }).then(setCommunities).catch(() => {});
+    api("/relationships/checkins", { token }).then(setCheckins).catch(() => {});
+    Notifications.getExpoPushTokenAsync().then((result) => {
+      api("/notifications/token", { method: "POST", body: { token: result.data }, token }).catch(() => {});
+    }).catch(() => {});
+  }, [token]);
+
+  const tabs = useMemo(() => ["discover", "matches", "chat", "groups", "hub", "me"], []);
+
+  if (!me) {
+    return (
+      <SafeAreaView style={styles.screen}>
+        <Text style={styles.title}>Path & Partner</Text>
+        <TextInput style={styles.input} placeholder="Email" autoCapitalize="none" value={email} onChangeText={setEmail} />
+        <TextInput style={styles.input} placeholder="Password" secureTextEntry value={password} onChangeText={setPassword} />
+        {error ? <Text style={styles.error}>{error}</Text> : null}
+        <TouchableOpacity style={styles.button} onPress={signIn}><Text style={styles.buttonText}>Sign in</Text></TouchableOpacity>
+        <StatusBar style="dark" />
+      </SafeAreaView>
+    );
+  }
+
+  return (
+    <SafeAreaView style={styles.screen}>
+      <ScrollView contentContainerStyle={styles.content}>
+        {error ? <Text style={styles.error}>{error}</Text> : null}
+        {tab === "discover" && hits.map((person) => (
+          <View key={person.public_id} style={styles.card}>
+            <Text style={styles.cardTitle}>{person.display_name}</Text>
+            <Text>{person.bio}</Text>
+            <TouchableOpacity style={styles.button} onPress={() => api("/discovery/likes", { method: "POST", body: { public_id: person.public_id }, token })}>
+              <Text style={styles.buttonText}>Like</Text>
+            </TouchableOpacity>
+          </View>
+        ))}
+        {tab === "matches" && matches.map((person) => (
+          <TouchableOpacity key={person.public_id} style={styles.card} onPress={() => { setActive(person.user_id); setTab("chat"); }}>
+            <Text style={styles.cardTitle}>{person.display_name}</Text>
+          </TouchableOpacity>
+        ))}
+        {tab === "chat" && (
+          <View style={styles.card}>
+            {matches.map((person) => (
+              <TouchableOpacity key={person.public_id} onPress={async () => {
+                setActive(person.user_id);
+                setMessages(await api(`/chat/messages?with_user_id=${person.user_id}`, { token }));
+              }}>
+                <Text>{person.display_name}</Text>
+              </TouchableOpacity>
+            ))}
+            {messages.map((msg) => <Text key={msg.id}>{msg.content}</Text>)}
+            <TextInput style={styles.input} value={draft} onChangeText={setDraft} placeholder="Message" />
+            <TouchableOpacity style={styles.button} onPress={async () => {
+              await api("/chat/messages", { method: "POST", body: { recipient_id: active, content: draft }, token });
+              setDraft("");
+              setMessages(await api(`/chat/messages?with_user_id=${active}`, { token }));
+            }}><Text style={styles.buttonText}>Send</Text></TouchableOpacity>
+          </View>
+        )}
+        {tab === "groups" && communities.map((community) => (
+          <View key={community.public_id} style={styles.card}>
+            <Text style={styles.cardTitle}>{community.name}</Text>
+            <Text>{community.description}</Text>
+          </View>
+        ))}
+        {tab === "hub" && (
+          <View style={styles.card}>
+            <TextInput style={styles.input} value={checkin} onChangeText={setCheckin} placeholder="Private check-in" />
+            <TouchableOpacity style={styles.button} onPress={async () => {
+              await api("/relationships/checkins", { method: "POST", body: { content: checkin, type: "checkin" }, token });
+              setCheckin("");
+              setCheckins(await api("/relationships/checkins", { token }));
+            }}><Text style={styles.buttonText}>Save check-in</Text></TouchableOpacity>
+            {checkins.map((item) => <Text key={item.id}>{item.content}</Text>)}
+          </View>
+        )}
+        {tab === "me" && (
+          <View style={styles.card}>
+            <Text>{me.email}</Text>
+            <Text>Verification: {me.verification_status}</Text>
+            <TouchableOpacity style={styles.button} onPress={() => api("/verification/start", { method: "POST", token })}>
+              <Text style={styles.buttonText}>Start verification</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+      </ScrollView>
+      <View style={styles.nav}>
+        {tabs.map((item) => (
+          <TouchableOpacity key={item} onPress={() => setTab(item)}>
+            <Text style={tab === item ? styles.active : styles.navText}>{item}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      <StatusBar style="dark" />
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: "#f6f1e8" },
+  content: { padding: 16, paddingBottom: 80 },
+  title: { fontSize: 28, margin: 16 },
+  input: { backgroundColor: "white", borderRadius: 12, padding: 12, marginVertical: 6 },
+  button: { backgroundColor: "#b4533a", borderRadius: 999, padding: 12, marginTop: 8, alignItems: "center" },
+  buttonText: { color: "white" },
+  card: { backgroundColor: "white", borderRadius: 16, padding: 14, marginBottom: 10 },
+  cardTitle: { fontSize: 18, marginBottom: 4 },
+  error: { color: "#9f1239", margin: 12 },
+  nav: { flexDirection: "row", justifyContent: "space-around", padding: 12, backgroundColor: "white" },
+  navText: { color: "#6b625b" },
+  active: { color: "#b4533a" },
+});

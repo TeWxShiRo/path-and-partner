@@ -19,6 +19,8 @@ dependencies = [
   "sentry-sdk",
   "boto3",
   "psycopg[binary]",
+  "pyotp",
+  "qrcode",
 ]
 
 [build-system]
@@ -36,6 +38,7 @@ py-modules = [
   "search",
   "security",
   "social",
+  "two_factor",
 ]
 
 [tool.setuptools.packages.find]

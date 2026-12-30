@@ -132,6 +132,7 @@ def ensure_schema() -> None:
     if _schema_ready:
         return
     import security  # noqa: F401
+    import two_factor  # noqa: F401
     SQLModel.metadata.create_all(engine)
     ensure_sqlite_columns()
     ensure_secret_columns()
@@ -178,6 +179,8 @@ else:
         is_admin: bool = False
         photo_url: Optional[str] = None
         verification_status: str = "unverified"
+        totp_secret: Optional[str] = None
+        totp_enabled: bool = False
         partner_id: Optional[int] = Field(default=None, foreign_key="user.id")
         created_at: datetime = Field(default_factory=utcnow)
 
@@ -479,6 +482,8 @@ def ensure_secret_columns() -> None:
     statements = [
         'ALTER TABLE "user" ADD COLUMN email_lookup VARCHAR',
         'ALTER TABLE "user" ADD COLUMN dob_secret VARCHAR',
+        'ALTER TABLE "user" ADD COLUMN totp_secret VARCHAR',
+        'ALTER TABLE "user" ADD COLUMN totp_enabled BOOLEAN DEFAULT 0',
     ]
     with engine.begin() as conn:
         for sql in statements:
@@ -730,7 +735,142 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), se
     session.add(user)
     session.commit()
     audit(session, "login", user.public_id)
+    from two_factor import DEVICE_COOKIE, device_cookie_ok, require_second_factor
+    remembered = device_cookie_ok(request.cookies.get(DEVICE_COOKIE), user.id, jwt_secret())
+    if require_second_factor(user) and not remembered:
+        challenge = create_two_factor_challenge(user)
+        if user.is_admin and not user.totp_enabled:
+            return {"two_factor_setup_required": True, "challenge_token": challenge}
+        return {"two_factor_required": True, "challenge_token": challenge}
     return session_response(request, issue_session(session, user))
+
+def create_two_factor_challenge(user: User) -> str:
+    expire = utcnow() + timedelta(minutes=5)
+    return jwt.encode({"sub": plain_email(user), "typ": "2fa", "exp": expire}, jwt_secret(), algorithm=settings.ALGORITHM)
+
+def user_from_challenge(token: str, session: Session) -> User:
+    try:
+        payload = jwt.decode(token, jwt_secret(), algorithms=[settings.ALGORITHM])
+    except JWTError:
+        raise HTTPException(status_code=401, detail="Two-factor challenge expired")
+    if payload.get("typ") != "2fa" or not payload.get("sub"):
+        raise HTTPException(status_code=401, detail="Two-factor challenge expired")
+    user = find_user_by_email(session, payload["sub"])
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=401, detail="Two-factor challenge expired")
+    return user
+
+class TwoFactorChallenge(BaseModel):
+    challenge_token: Optional[str] = None
+    code: Optional[str] = None
+    password: Optional[str] = None
+    remember_device: bool = False
+
+def two_factor_user(payload: TwoFactorChallenge, request: Request, session: Session) -> User:
+    if payload.challenge_token:
+        return user_from_challenge(payload.challenge_token, session)
+    from security import ACCESS_COOKIE
+    raw = request.cookies.get(ACCESS_COOKIE)
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        raw = auth.split(" ", 1)[1]
+    user = user_from_token(raw, session) if raw else None
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sign in again to change two-factor authentication")
+    return user
+
+@app.post("/auth/2fa/setup")
+def setup_two_factor(payload: TwoFactorChallenge, request: Request, session: Session = Depends(get_session)):
+    from two_factor import new_totp_secret, provisioning_uri, qr_data_url, store_secret
+    user = two_factor_user(payload, request, session)
+    secret = new_totp_secret()
+    user.totp_secret = store_secret(secret)
+    user.totp_enabled = False
+    session.add(user)
+    session.commit()
+    uri = provisioning_uri(plain_email(user), secret)
+    return {"otpauth_url": uri, "qr_data_url": qr_data_url(uri), "secret": secret}
+
+@app.post("/auth/2fa/confirm")
+def confirm_two_factor(payload: TwoFactorChallenge, request: Request, session: Session = Depends(get_session)):
+    from two_factor import read_secret, replace_recovery_codes, verify_totp
+    user = two_factor_user(payload, request, session)
+    secret = read_secret(user.totp_secret)
+    if not verify_totp(secret or "", payload.code or ""):
+        raise HTTPException(status_code=400, detail="Invalid authenticator code")
+    user.totp_enabled = True
+    session.add(user)
+    session.commit()
+    codes = replace_recovery_codes(session, user.id)
+    response = {"enabled": True, "recovery_codes": codes}
+    if payload.challenge_token:
+        from fastapi.responses import JSONResponse
+        session_payload = issue_session(session, user)
+        session_payload.update(response)
+        return session_response(request, session_payload)
+    return response
+
+@app.post("/auth/2fa/verify")
+def verify_two_factor(payload: TwoFactorChallenge, request: Request, session: Session = Depends(get_session)):
+    from security import check_auth_throttle, client_ip, record_auth_attempt
+    from two_factor import DEVICE_COOKIE, DEVICE_DAYS, consume_recovery_code, device_cookie_value, read_secret, verify_totp
+    if not payload.challenge_token:
+        raise HTTPException(status_code=401, detail="Two-factor challenge expired")
+    user = user_from_challenge(payload.challenge_token, session)
+    throttle_key = f"2fa:{user.id}:{client_ip(request)}"
+    check_auth_throttle(session, throttle_key)
+    code = (payload.code or "").strip()
+    secret = read_secret(user.totp_secret)
+    ok = verify_totp(secret or "", code) or consume_recovery_code(session, user.id, code.lower())
+    if not ok:
+        record_auth_attempt(session, throttle_key, False)
+        raise HTTPException(status_code=400, detail="Invalid authenticator code")
+    record_auth_attempt(session, throttle_key, True)
+    response = session_response(request, issue_session(session, user))
+    if payload.remember_device:
+        from security import cookie_secure
+        response.set_cookie(DEVICE_COOKIE, device_cookie_value(user.id, jwt_secret()), httponly=True, secure=cookie_secure(request), samesite="lax", max_age=DEVICE_DAYS * 24 * 60 * 60, path="/")
+    return response
+
+@app.post("/auth/2fa/disable")
+def disable_two_factor(payload: TwoFactorChallenge, request: Request, session: Session = Depends(get_session)):
+    from two_factor import read_secret, verify_totp
+    user = two_factor_user(payload, request, session)
+    if user.is_admin:
+        raise HTTPException(status_code=403, detail="Admin accounts must keep two-factor authentication")
+    if not payload.password or not verify_password(payload.password, user.hashed_password):
+        raise HTTPException(status_code=401, detail="Re-enter your password to change two-factor authentication")
+    if not verify_totp(read_secret(user.totp_secret) or "", payload.code or ""):
+        raise HTTPException(status_code=400, detail="Invalid authenticator code")
+    user.totp_enabled = False
+    user.totp_secret = None
+    session.add(user)
+    session.commit()
+    return {"enabled": False}
+
+@app.post("/auth/2fa/recovery")
+def regenerate_recovery(payload: TwoFactorChallenge, request: Request, session: Session = Depends(get_session)):
+    from two_factor import read_secret, replace_recovery_codes, verify_totp
+    user = two_factor_user(payload, request, session)
+    if not payload.password or not verify_password(payload.password, user.hashed_password):
+        raise HTTPException(status_code=401, detail="Re-enter your password to change two-factor authentication")
+    if not verify_totp(read_secret(user.totp_secret) or "", payload.code or ""):
+        raise HTTPException(status_code=400, detail="Invalid authenticator code")
+    return {"recovery_codes": replace_recovery_codes(session, user.id)}
+
+@app.get("/auth/2fa/status")
+def two_factor_status(request: Request, session: Session = Depends(get_session)):
+    user = two_factor_user(TwoFactorChallenge(), request, session)
+    return {
+        "enabled": bool(user.totp_enabled),
+        "required": bool(user.is_admin),
+        "email_codes_enabled": False,
+        "email_codes_detail": "Email codes stay off until Postmark is set up.",
+    }
+
+@app.post("/auth/2fa/email")
+def email_two_factor_code():
+    raise HTTPException(status_code=503, detail="Email codes stay off until Postmark is set up.")
 
 class RefreshRequest(BaseModel):
     refresh_token: Optional[str] = None

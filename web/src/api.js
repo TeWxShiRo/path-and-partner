@@ -78,6 +78,18 @@ export async function login(email, password) {
   return data;
 }
 
+export async function verifyTwoFactor(challengeToken, code, rememberDevice) {
+  const response = await fetch("/api/auth/2fa/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": await ensureCsrf() },
+    body: JSON.stringify({ challenge_token: challengeToken, code, remember_device: rememberDevice }),
+    credentials: "include",
+  });
+  const data = await readBody(response);
+  if (!response.ok) throw new Error(errorMessage(data, response));
+  return data;
+}
+
 export async function logout() {
   await fetch("/api/auth/logout", {
     method: "POST",

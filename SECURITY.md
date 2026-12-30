@@ -21,6 +21,10 @@ Path and Partner keeps account, chat, and private hub data behind the app login.
 - Auth and admin actions are written to an audit log without passwords, tokens, or message text.
 - Secrets are read from the environment. Explore demo stays available, and on the published app it requires the Grok Bot signed-in viewer.
 - CI runs the test suite and Bandit.
+- Optional TOTP two-factor authentication uses an authenticator app. The TOTP secret is encrypted at rest. Recovery codes are hashed and work once.
+- Sign-in asks for a second factor when it is enabled. Admin accounts must set up an authenticator before they receive a session.
+- Two-factor code attempts are rate limited. A remembered device is stored in a signed HttpOnly cookie.
+- Changing two-factor settings requires the password and a current code. Email codes are wired but stay off until Postmark is set up.
 
 ## Key rotation
 

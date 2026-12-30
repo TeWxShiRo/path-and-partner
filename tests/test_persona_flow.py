@@ -1,4 +1,17 @@
+import pyotp
+
 from tests.conftest import adult_profile, auth_header, register_user
+
+
+def _admin_header(client, email):
+    client.cookies.clear()
+    login = client.post("/auth/token", data={"username": email, "password": "Password123"})
+    assert login.status_code == 200, login.text
+    challenge = login.json()["challenge_token"]
+    setup = client.post("/auth/2fa/setup", json={"challenge_token": challenge})
+    confirmed = client.post("/auth/2fa/confirm", json={"challenge_token": challenge, "code": pyotp.TOTP(setup.json()["secret"]).now()})
+    token = confirmed.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}, token
 
 
 def test_verification_coming_soon_without_persona_keys(client):
@@ -48,7 +61,7 @@ def test_admin_can_list_verification_status(client):
         admin.is_admin = True
         session.add(admin)
         session.commit()
-    admin_headers, _ = auth_header(client, "admin-v@example.com")
+    admin_headers, _ = _admin_header(client, "admin-v@example.com")
     rows = client.get("/admin/verifications", headers=admin_headers)
     assert rows.status_code == 200
     assert any(row["verification_status"] == "unverified" for row in rows.json())

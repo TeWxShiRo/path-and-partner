@@ -29,7 +29,8 @@ def test_report_block_and_admin_queue(client):
         admin.is_admin = True
         session.add(admin)
         session.commit()
-    admin_headers, _ = auth_header(client, "admin@example.com")
+    from tests.test_persona_flow import _admin_header
+    admin_headers, _ = _admin_header(client, "admin@example.com")
 
     created = client.post(
         "/reports",

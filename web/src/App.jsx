@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, exploreDemo, login, logout } from "./api.js";
+import { api, exploreDemo, login, logout, verifyTwoFactor } from "./api.js";
 
 const TABS = [
   ["discover", "Discover"],
@@ -85,16 +85,45 @@ function AuthScreen({ mode, setMode, onAuthed }) {
   const [fullName, setFullName] = useState("");
   const [dob, setDob] = useState("");
   const [error, setError] = useState("");
+  const [challenge, setChallenge] = useState(null);
+  const [code, setCode] = useState("");
+  const [remember, setRemember] = useState(false);
+  const [setup, setSetup] = useState(null);
+  const [recovery, setRecovery] = useState([]);
 
   async function submit(event) {
     event.preventDefault();
     setError("");
     try {
+      if (challenge) {
+        if (setup?.confirmed) {
+          await onAuthed();
+          return;
+        }
+        if (setup && !setup.confirmed) {
+          const confirmed = await api("/auth/2fa/confirm", { method: "POST", body: { challenge_token: challenge, code } });
+          setRecovery(confirmed.recovery_codes || []);
+          setSetup({ ...setup, confirmed: true });
+          return;
+        }
+        await verifyTwoFactor(challenge, code, remember);
+        await onAuthed();
+        return;
+      }
       if (mode === "signup") {
         if (dob && !isAdult(dob)) throw new Error("You must be 18 or older to join.");
         await api("/auth/register", { method: "POST", body: { email, password, full_name: fullName, date_of_birth: dob || null } });
       }
-      await login(email, password);
+      const result = await login(email, password);
+      if (result.two_factor_setup_required) {
+        setChallenge(result.challenge_token);
+        setSetup(await api("/auth/2fa/setup", { method: "POST", body: { challenge_token: result.challenge_token } }));
+        return;
+      }
+      if (result.two_factor_required) {
+        setChallenge(result.challenge_token);
+        return;
+      }
       await onAuthed();
     } catch (err) {
       setError(err.message);
@@ -116,14 +145,25 @@ function AuthScreen({ mode, setMode, onAuthed }) {
             <input type="date" value={dob} onChange={(e) => setDob(e.target.value)} required />
           </>
         )}
+        {!challenge && <>
         <label>Email</label>
         <input value={email} onChange={(e) => setEmail(e.target.value)} required />
         <label>Password</label>
         <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+        </>}
+        {challenge && <>
+          <h3>{setup ? "Set up two-factor authentication" : "Enter your authenticator code"}</h3>
+          {setup?.qr_data_url && <img src={setup.qr_data_url} alt="Authenticator QR code" width="180" height="180" />}
+          {setup?.secret && <p className="muted">Or enter this key: {setup.secret}</p>}
+          <label>Authenticator or recovery code</label>
+          <input value={code} onChange={(e) => setCode(e.target.value)} required />
+          {!setup && <label><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember this device</label>}
+          {recovery.length > 0 && <p>Save these recovery codes: {recovery.join(", ")}</p>}
+        </>}
         {mode === "signup" && <p className="muted">Use at least 10 characters, with upper and lower case letters and a number.</p>}
         {error && <p className="error">{error}</p>}
         <div className="row" style={{ marginTop: "1rem" }}>
-          <button className="btn clay" type="submit">{mode === "login" ? "Sign in" : "Sign up"}</button>
+          <button className="btn clay" type="submit">{challenge ? (recovery.length ? "Continue" : "Verify code") : mode === "login" ? "Sign in" : "Sign up"}</button>
           <button className="btn secondary" type="button" onClick={() => setMode(mode === "login" ? "signup" : "login")}>
             {mode === "login" ? "Sign Up" : "Have an account?"}
           </button>
@@ -561,6 +601,58 @@ function Hub({ setError, setNotice }) {
   );
 }
 
+function TwoFactorSettings() {
+  const [status, setStatus] = useState(null);
+  const [setup, setSetup] = useState(null);
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [codes, setCodes] = useState([]);
+  const [message, setMessage] = useState("");
+  useEffect(() => { api("/auth/2fa/status").then(setStatus).catch(() => {}); }, []);
+  async function start() {
+    setSetup(await api("/auth/2fa/setup", { method: "POST", body: {} }));
+  }
+  async function confirm() {
+    const result = await api("/auth/2fa/confirm", { method: "POST", body: { code } });
+    setCodes(result.recovery_codes || []);
+    setStatus(await api("/auth/2fa/status"));
+    setMessage("Two-factor authentication is on.");
+  }
+  async function disable() {
+    await api("/auth/2fa/disable", { method: "POST", body: { password, code } });
+    setStatus(await api("/auth/2fa/status"));
+    setMessage("Two-factor authentication is off.");
+  }
+  async function regenerate() {
+    const result = await api("/auth/2fa/recovery", { method: "POST", body: { password, code } });
+    setCodes(result.recovery_codes || []);
+  }
+  return (
+    <div className="card">
+      <h3>Two-factor authentication</h3>
+      <p className="muted">{status?.enabled ? "An authenticator app is required at sign-in." : "Add an authenticator app for sign-in."}</p>
+      <p className="muted">{status?.email_codes_detail}</p>
+      {message && <p className="notice">{message}</p>}
+      {!status?.enabled && !setup && <button className="btn secondary" type="button" onClick={start}>Enable authenticator</button>}
+      {setup && !status?.enabled && <>
+        {setup.qr_data_url && <img src={setup.qr_data_url} alt="Authenticator QR code" width="160" height="160" />}
+        <p className="muted">Key: {setup.secret}</p>
+        <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Authenticator code" />
+        <button className="btn clay" type="button" onClick={confirm}>Confirm authenticator</button>
+      </>}
+      {status?.enabled && <>
+        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" />
+        <input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Authenticator code" />
+        <div className="row">
+          <button className="btn secondary" type="button" onClick={regenerate}>Regenerate recovery codes</button>
+          {!status.required && <button className="btn secondary" type="button" onClick={disable}>Disable</button>}
+        </div>
+      </>}
+      {codes.length > 0 && <p>Save these recovery codes: {codes.join(", ")}</p>}
+    </div>
+  );
+}
+
 function Profile({ me, onSaved, setError, setNotice }) {
   const [cities, setCities] = useState([]);
   const [form, setForm] = useState({
@@ -655,6 +747,7 @@ function Profile({ me, onSaved, setError, setNotice }) {
       <div className="row" style={{ marginTop: 12 }}>
         <button className="btn clay">Save profile</button>
         <VerifyId compact />
+        <TwoFactorSettings />
       </div>
     </form>
   );

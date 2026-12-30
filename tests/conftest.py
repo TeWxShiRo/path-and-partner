@@ -30,6 +30,7 @@ from sqlmodel import SQLModel
 
 import path_partner
 import security  # noqa: F401
+import two_factor  # noqa: F401
 from path_partner import engine
 
 app = path_partner.app

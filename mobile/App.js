@@ -52,6 +52,11 @@ export default function App() {
   const [fullName, setFullName] = useState("");
   const [dob, setDob] = useState("");
   const [authMode, setAuthMode] = useState("login");
+  const [challenge, setChallenge] = useState("");
+  const [code, setCode] = useState("");
+  const [remember, setRemember] = useState(false);
+  const [setup, setSetup] = useState(null);
+  const [recovery, setRecovery] = useState([]);
   const [verifyStep, setVerifyStep] = useState(false);
   const [verifiedOnly, setVerifiedOnly] = useState(false);
   const [verifyNote, setVerifyNote] = useState("");
@@ -78,9 +83,45 @@ export default function App() {
       });
       const data = await readBody(response);
       if (!response.ok) throw new Error(errorMessage(data, response));
+      if (data.two_factor_required || data.two_factor_setup_required) {
+        setChallenge(data.challenge_token);
+        if (data.two_factor_setup_required) {
+          setSetup(await api("/auth/2fa/setup", { method: "POST", body: { challenge_token: data.challenge_token } }));
+        }
+        return;
+      }
       await SecureStore.setItemAsync("pp_token", data.access_token);
       if (data.refresh_token) await SecureStore.setItemAsync("pp_refresh", data.refresh_token);
       setToken(data.access_token);
+      setMe(await api("/auth/me", { token: data.access_token }));
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function finishTwoFactor() {
+    setError("");
+    try {
+      if (setup && !recovery.length) {
+        const confirmed = await api("/auth/2fa/confirm", { method: "POST", body: { challenge_token: challenge, code } });
+        setRecovery(confirmed.recovery_codes || []);
+        if (confirmed.access_token) {
+          await SecureStore.setItemAsync("pp_token", confirmed.access_token);
+          setToken(confirmed.access_token);
+        }
+        return;
+      }
+      const response = await fetch(`${API}/api/auth/2fa/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ challenge_token: challenge, code, remember_device: remember }),
+      });
+      const data = await readBody(response);
+      if (!response.ok) throw new Error(errorMessage(data, response));
+      await SecureStore.setItemAsync("pp_token", data.access_token);
+      if (data.refresh_token) await SecureStore.setItemAsync("pp_refresh", data.refresh_token);
+      setToken(data.access_token);
+      setChallenge("");
       setMe(await api("/auth/me", { token: data.access_token }));
     } catch (err) {
       setError(err.message);
@@ -156,11 +197,24 @@ export default function App() {
             <TextInput style={styles.input} placeholder="Date of birth YYYY-MM-DD" value={dob} onChangeText={setDob} />
           </>
         )}
+        {!challenge && <>
         <TextInput style={styles.input} placeholder="Email" autoCapitalize="none" value={email} onChangeText={setEmail} />
         <TextInput style={styles.input} placeholder="Password" secureTextEntry value={password} onChangeText={setPassword} />
+        </>}
+        {challenge ? <>
+          <Text style={styles.input}>{setup ? "Set up two-factor authentication" : "Enter your authenticator code"}</Text>
+          {setup?.secret ? <Text style={styles.input}>Key: {setup.secret}</Text> : null}
+          <TextInput style={styles.input} placeholder="Authenticator or recovery code" value={code} onChangeText={setCode} />
+          {!setup && (
+            <TouchableOpacity style={styles.button} onPress={() => setRemember(!remember)}>
+              <Text style={styles.buttonText}>{remember ? "This device will be remembered" : "Remember this device"}</Text>
+            </TouchableOpacity>
+          )}
+          {recovery.length ? <Text style={styles.input}>Save these recovery codes: {recovery.join(", ")}</Text> : null}
+        </> : null}
         {error ? <Text style={styles.error}>{error}</Text> : null}
-        <TouchableOpacity style={styles.button} onPress={authMode === "signup" ? signUp : signIn}>
-          <Text style={styles.buttonText}>{authMode === "signup" ? "Sign up" : "Sign in"}</Text>
+        <TouchableOpacity style={styles.button} onPress={challenge ? (recovery.length ? async () => { setChallenge(""); setMe(await api("/auth/me", { token })); } : finishTwoFactor) : authMode === "signup" ? signUp : signIn}>
+          <Text style={styles.buttonText}>{challenge ? "Verify code" : authMode === "signup" ? "Sign up" : "Sign in"}</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.button} onPress={() => setAuthMode(authMode === "login" ? "signup" : "login")}>
           <Text style={styles.buttonText}>{authMode === "login" ? "Sign Up" : "Have an account?"}</Text>
@@ -280,6 +334,25 @@ export default function App() {
             <TouchableOpacity style={styles.button} onPress={startVerification}>
               <Text style={styles.buttonText}>Verify your ID</Text>
             </TouchableOpacity>
+            <TouchableOpacity style={styles.button} onPress={async () => {
+              const started = await api("/auth/2fa/setup", { method: "POST", body: {}, token });
+              setSetup(started);
+              setVerifyNote(`Authenticator key: ${started.secret}`);
+            }}>
+              <Text style={styles.buttonText}>Enable authenticator</Text>
+            </TouchableOpacity>
+            {setup?.secret ? (
+              <>
+                <TextInput style={styles.input} placeholder="Authenticator code" value={code} onChangeText={setCode} />
+                <TouchableOpacity style={styles.button} onPress={async () => {
+                  const confirmed = await api("/auth/2fa/confirm", { method: "POST", body: { code }, token });
+                  setRecovery(confirmed.recovery_codes || []);
+                  setVerifyNote(`Recovery codes: ${(confirmed.recovery_codes || []).join(", ")}`);
+                }}>
+                  <Text style={styles.buttonText}>Confirm authenticator</Text>
+                </TouchableOpacity>
+              </>
+            ) : null}
           </View>
         )}
       </ScrollView>

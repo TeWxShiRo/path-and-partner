@@ -826,13 +826,47 @@ app.include_router(recommendations_router)
 _uploads = writable_directory("uploads", "/tmp/path-partner-uploads")
 app.mount("/uploads", StaticFiles(directory=str(_uploads)), name="uploads")
 _web_dist = Path("web/dist")
-if _web_dist.exists():
-    app.mount("/", StaticFiles(directory=str(_web_dist), html=True), name="web")
-else:
-    @app.get("/")
-    def web_fallback():
-        from fastapi.responses import HTMLResponse
-        return HTMLResponse("<!doctype html><title>Path & Partner</title><p>Path & Partner</p>")
+
+def _web_file(name: str) -> Path:
+    path = (_web_dist / name).resolve()
+    if _web_dist.resolve() not in path.parents and path != _web_dist.resolve():
+        raise HTTPException(status_code=404, detail="Not found")
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return path
+
+@app.get("/")
+def web_index():
+    from fastapi.responses import FileResponse, HTMLResponse
+    index = _web_dist / "index.html"
+    if index.is_file():
+        return FileResponse(index)
+    return HTMLResponse("<!doctype html><title>Path & Partner</title><div id=\"root\">Path & Partner</div>")
+
+@app.get("/assets/{asset_path:path}")
+def web_asset(asset_path: str):
+    from fastapi.responses import FileResponse
+    return FileResponse(_web_file(f"assets/{asset_path}"))
+
+@app.get("/manifest.webmanifest")
+def web_manifest():
+    from fastapi.responses import FileResponse
+    return FileResponse(_web_file("manifest.webmanifest"))
+
+@app.get("/sw.js")
+def web_service_worker():
+    from fastapi.responses import FileResponse
+    return FileResponse(_web_file("sw.js"), media_type="application/javascript")
+
+@app.get("/icon-192.png")
+def web_icon_192():
+    from fastapi.responses import FileResponse
+    return FileResponse(_web_file("icon-192.png"))
+
+@app.get("/icon-512.png")
+def web_icon_512():
+    from fastapi.responses import FileResponse
+    return FileResponse(_web_file("icon-512.png"))
 
 if __name__ == "__main__":
     import uvicorn

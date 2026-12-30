@@ -12,3 +12,5 @@ web/dist/
 web/.vite/
 mobile/node_modules/
 mobile/.expo/
+build/
+*.egg-info/

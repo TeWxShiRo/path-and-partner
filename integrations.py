@@ -14,7 +14,17 @@ from path_partner import settings
 
 logger = logging.getLogger("path_partner")
 
-UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR", "uploads"))
+def _upload_dir() -> Path:
+    preferred = Path(os.environ.get("UPLOAD_DIR", "uploads"))
+    for candidate in (preferred, Path("/tmp/path-partner-uploads")):
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            return candidate
+        except OSError:
+            continue
+    return Path("/tmp")
+
+UPLOAD_DIR = _upload_dir()
 
 
 def init_sentry() -> None:
@@ -93,8 +103,8 @@ def store_image(filename: str, content: bytes, content_type: str) -> str:
             return f"s3://{bucket}/{key}"
         except Exception as exc:
             logger.warning("Object storage upload failed, using local disk: %s", exc)
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    path = UPLOAD_DIR / Path(key).name
+    upload_dir = _upload_dir()
+    path = upload_dir / Path(key).name
     path.write_bytes(content)
     return f"/uploads/{path.name}"
 

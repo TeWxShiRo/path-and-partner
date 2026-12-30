@@ -15,6 +15,8 @@ from typing import Optional, List, Dict
 from datetime import datetime, date, timedelta, timezone
 from contextlib import asynccontextmanager
 import json
+import os
+from pathlib import Path
 import secrets
 import sys
 import types
@@ -97,8 +99,25 @@ def normalize_database_url(url: str) -> str:
         return "postgresql+psycopg://" + url[len("postgresql://"):]
     return url
 
+def writable_directory(preferred: str, fallback: str) -> Path:
+    for candidate in (Path(preferred), Path(fallback)):
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            probe = candidate / ".write_test"
+            probe.write_text("ok")
+            probe.unlink()
+            return candidate
+        except OSError:
+            continue
+    return Path(fallback)
+
+def runtime_database_url(url: str) -> str:
+    if url.startswith("sqlite") and not os.access(".", os.W_OK):
+        return "sqlite:////tmp/path_partner.db"
+    return url
+
 engine = create_engine(
-    normalize_database_url(settings.DATABASE_URL),
+    normalize_database_url(runtime_database_url(settings.DATABASE_URL)),
     echo=False,
     connect_args={"check_same_thread": False} if settings.DATABASE_URL.startswith("sqlite") else {},
 )
@@ -397,15 +416,18 @@ async def lifespan(app: FastAPI):
     ensure_sqlite_columns()
     ensure_jwt_secret()
     from search import configure_search_indexes, process_search_outbox
-    configure_search_indexes()
-    with Session(engine) as session:
-        process_search_outbox(session)
-    if settings.ENVIRONMENT.strip().lower() != "test":
-        from sqlmodel import select
+    try:
+        configure_search_indexes()
         with Session(engine) as session:
-            if session.exec(select(User)).first() is None:
-                from scripts.seed import main as seed_demo
-                seed_demo()
+            process_search_outbox(session)
+        if settings.ENVIRONMENT.strip().lower() != "test":
+            from sqlmodel import select
+            with Session(engine) as session:
+                if session.exec(select(User)).first() is None:
+                    from scripts.seed import main as seed_demo
+                    seed_demo()
+    except Exception:
+        pass
     yield
 
 app = FastAPI(
@@ -798,8 +820,7 @@ app.include_router(search_router)
 app.include_router(social_router)
 app.include_router(recommendations_router)
 
-_uploads = Path("uploads")
-_uploads.mkdir(exist_ok=True)
+_uploads = writable_directory("uploads", "/tmp/path-partner-uploads")
 app.mount("/uploads", StaticFiles(directory=str(_uploads)), name="uploads")
 _web_dist = Path("web/dist")
 if _web_dist.exists():

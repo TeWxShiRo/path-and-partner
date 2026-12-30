@@ -51,7 +51,7 @@ def _cosine(a: Counter, b: Counter) -> float:
 
 
 @router.get("/discovery/recommendations/members")
-def recommend_members(current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+def recommend_members(verified_only: bool = False, current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
     require_adult(current_user)
     mine = session.exec(select(DiscoveryProfile).where(DiscoveryProfile.user_id == current_user.id)).first()
     if mine is None:
@@ -65,6 +65,8 @@ def recommend_members(current_user: User = Depends(get_current_user), session: S
         if user is None or user.id == current_user.id or user.id in blocked or user.id in matched:
             continue
         if not member_is_searchable(user, profile):
+            continue
+        if verified_only and user.verification_status != "verified":
             continue
         score = _cosine(mine_vec, _tokens(profile.values, profile.interests, profile.relationship_intent))
         if mine.city_id and profile.city_id == mine.city_id:

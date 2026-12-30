@@ -201,13 +201,13 @@ class IdentityProvider(Protocol):
 
 
 class ManualIdentityProvider:
-    name = "manual"
+    name = "coming_soon"
 
     def start(self, user_public_id: str) -> dict:
         return {
             "provider": self.name,
-            "status": "pending",
-            "detail": "Manual review stub. Persona sandbox is used when sandbox keys are set.",
+            "status": "coming_soon",
+            "detail": "ID verification is coming soon.",
         }
 
     def status(self, user_public_id: str) -> dict:
@@ -241,7 +241,9 @@ class PersonaSandboxProvider:
             timeout=20,
         )
         response.raise_for_status()
-        inquiry_id = response.json()["data"]["id"]
+        body = response.json()
+        inquiry_id = body["data"]["id"]
+        session_token = ((body.get("meta") or {}).get("session-token")) or ((body.get("meta") or {}).get("session_token"))
         hosted = (
             "https://inquiry.withpersona.com/verify"
             f"?inquiry-id={inquiry_id}&reference-id={user_public_id}"
@@ -250,8 +252,11 @@ class PersonaSandboxProvider:
             "provider": self.name,
             "status": "pending",
             "inquiry_id": inquiry_id,
+            "session_token": session_token,
+            "template_id": settings.PERSONA_TEMPLATE_ID,
             "hosted_flow_url": hosted,
             "environment": "sandbox",
+            "embedded": True,
         }
 
     def status(self, user_public_id: str) -> dict:

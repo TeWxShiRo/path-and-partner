@@ -3,6 +3,7 @@ import {
   SafeAreaView, ScrollView, Text, TextInput, TouchableOpacity, View, StyleSheet,
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
+import { Linking } from "react-native";
 import * as Notifications from "expo-notifications";
 import * as SecureStore from "expo-secure-store";
 
@@ -51,6 +52,9 @@ export default function App() {
   const [fullName, setFullName] = useState("");
   const [dob, setDob] = useState("");
   const [authMode, setAuthMode] = useState("login");
+  const [verifyStep, setVerifyStep] = useState(false);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [verifyNote, setVerifyNote] = useState("");
   const [error, setError] = useState("");
   const [hits, setHits] = useState([]);
   const [matches, setMatches] = useState([]);
@@ -116,14 +120,29 @@ export default function App() {
 
   useEffect(() => {
     if (!token) return;
-    api("/discovery/search/members", { method: "POST", body: { query: "" }, token }).then((data) => setHits(data.hits || [])).catch((err) => setError(err.message));
-    api("/discovery/matches", { token }).then(setMatches).catch(() => {});
+    api("/discovery/search/members", { method: "POST", body: { query: "", verified_only: verifiedOnly }, token }).then((data) => setHits(data.hits || [])).catch((err) => setError(err.message));
+    api(`/discovery/matches?verified_only=${verifiedOnly}`, { token }).then(setMatches).catch(() => {});
     api("/communities", { token }).then(setCommunities).catch(() => {});
     api("/relationships/checkins", { token }).then(setCheckins).catch(() => {});
     Notifications.getExpoPushTokenAsync().then((result) => {
       api("/notifications/token", { method: "POST", body: { token: result.data }, token }).catch(() => {});
     }).catch(() => {});
-  }, [token]);
+  }, [token, verifiedOnly]);
+
+  async function startVerification() {
+    setVerifyNote("");
+    try {
+      const result = await api("/verification/start", { method: "POST", token });
+      if (result.coming_soon) {
+        setVerifyNote("ID verification is coming soon.");
+        return;
+      }
+      if (result.hosted_flow_url) await Linking.openURL(result.hosted_flow_url);
+      setVerifyNote("Verification started. Your badge appears after Persona confirms the check.");
+    } catch (err) {
+      setVerifyNote(err.message);
+    }
+  }
 
   const tabs = useMemo(() => ["discover", "matches", "chat", "groups", "hub", "me"], []);
 
@@ -165,6 +184,7 @@ export default function App() {
           try {
             await api("/auth/me", { method: "PUT", body: { date_of_birth: dob }, token });
             setMe(await api("/auth/me", { token }));
+            setVerifyStep(true);
           } catch (err) {
             setError(err.message);
           }
@@ -176,13 +196,35 @@ export default function App() {
     );
   }
 
+  if (verifyStep) {
+    return (
+      <SafeAreaView style={styles.screen}>
+        <Text style={styles.title}>Verify your ID</Text>
+        <Text style={styles.input}>Persona sandbox checks your ID. A verified badge shows after the check completes.</Text>
+        {verifyNote ? <Text style={styles.error}>{verifyNote}</Text> : null}
+        <TouchableOpacity style={styles.button} onPress={startVerification}>
+          <Text style={styles.buttonText}>Verify your ID</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.button} onPress={() => setVerifyStep(false)}>
+          <Text style={styles.buttonText}>Skip for now</Text>
+        </TouchableOpacity>
+        <StatusBar style="dark" />
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
         {error ? <Text style={styles.error}>{error}</Text> : null}
+        {tab === "discover" && (
+          <TouchableOpacity style={styles.button} onPress={() => setVerifiedOnly(!verifiedOnly)}>
+            <Text style={styles.buttonText}>{verifiedOnly ? "Showing verified only" : "Show verified only"}</Text>
+          </TouchableOpacity>
+        )}
         {tab === "discover" && hits.map((person) => (
           <View key={person.public_id} style={styles.card}>
-            <Text style={styles.cardTitle}>{person.display_name}</Text>
+            <Text style={styles.cardTitle}>{person.display_name}{person.verified ? " · Verified" : ""}</Text>
             <Text>{person.bio}</Text>
             <TouchableOpacity style={styles.button} onPress={() => api("/discovery/likes", { method: "POST", body: { public_id: person.public_id }, token })}>
               <Text style={styles.buttonText}>Like</Text>
@@ -191,7 +233,7 @@ export default function App() {
         ))}
         {tab === "matches" && matches.map((person) => (
           <TouchableOpacity key={person.public_id} style={styles.card} onPress={() => { setActive(person.user_id); setTab("chat"); }}>
-            <Text style={styles.cardTitle}>{person.display_name}</Text>
+            <Text style={styles.cardTitle}>{person.display_name}{person.verified ? " · Verified" : ""}</Text>
           </TouchableOpacity>
         ))}
         {tab === "chat" && (
@@ -233,9 +275,10 @@ export default function App() {
         {tab === "me" && (
           <View style={styles.card}>
             <Text>{me.email}</Text>
-            <Text>Verification: {me.verification_status}</Text>
-            <TouchableOpacity style={styles.button} onPress={() => api("/verification/start", { method: "POST", token })}>
-              <Text style={styles.buttonText}>Start verification</Text>
+            <Text>Verification: {me.verification_status}{me.verification_status === "verified" ? " · Verified" : ""}</Text>
+            {verifyNote ? <Text>{verifyNote}</Text> : null}
+            <TouchableOpacity style={styles.button} onPress={startVerification}>
+              <Text style={styles.buttonText}>Verify your ID</Text>
             </TouchableOpacity>
           </View>
         )}

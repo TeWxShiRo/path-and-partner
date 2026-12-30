@@ -369,10 +369,11 @@ SECURITY_HEADERS = {
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
     "Content-Security-Policy": (
         "default-src 'self'; "
-        "script-src 'self' https://browser.sentry-cdn.com; "
-        "style-src 'self' 'unsafe-inline'; "
+        "script-src 'self' https://browser.sentry-cdn.com https://cdn.withpersona.com; "
+        "style-src 'self' 'unsafe-inline' https://cdn.withpersona.com; "
         "img-src 'self' data: https:; "
-        "connect-src 'self' https://browser.sentry-cdn.com; "
+        "connect-src 'self' https://browser.sentry-cdn.com https://withpersona.com https://inquiry.withpersona.com; "
+        "frame-src https://inquiry.withpersona.com https://withpersona.com; "
         "frame-ancestors 'none'; "
         "base-uri 'self'; "
         "form-action 'self'"

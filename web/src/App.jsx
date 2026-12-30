@@ -62,6 +62,7 @@ export default function App() {
             {tab === "hub" && <Hub setError={setError} setNotice={setNotice} />}
             {tab === "me" && <Profile me={me} onSaved={refreshMe} setError={setError} setNotice={setNotice} />}
             {me.is_admin && tab === "me" && <AdminQueue setError={setError} />}
+      {me.is_admin && tab === "me" && <AdminVerifications setError={setError} />}
           </>
         )}
       </main>
@@ -153,19 +154,82 @@ function isAdult(dob) {
   return age >= 18;
 }
 
+function VerifyId({ onDone, compact }) {
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function start() {
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await api("/verification/start", { method: "POST" });
+      if (result.coming_soon || result.provider === "coming_soon") {
+        setMessage("ID verification is coming soon.");
+        return;
+      }
+      await openPersona(result);
+      setMessage("Verification started. Your badge appears after Persona confirms the check.");
+    } catch (err) {
+      setMessage(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className={compact ? "" : "card"}>
+      {!compact && <h2>Verify your ID</h2>}
+      <p className="muted">Persona sandbox checks your ID. A verified badge shows on your profile after the check completes.</p>
+      {message && <p className="notice">{message}</p>}
+      <div className="row">
+        <button className="btn clay" type="button" disabled={busy} onClick={start}>Verify your ID</button>
+        {onDone && <button className="btn secondary" type="button" onClick={onDone}>Skip for now</button>}
+      </div>
+    </div>
+  );
+}
+
+async function openPersona(result) {
+  if (!result.inquiry_id) {
+    if (result.hosted_flow_url) window.open(result.hosted_flow_url, "_blank", "noopener");
+    return;
+  }
+  const Persona = await loadPersona();
+  const client = new Persona.Client({
+    inquiryId: result.inquiry_id,
+    sessionToken: result.session_token || undefined,
+    environment: "sandbox",
+    onComplete: () => {},
+  });
+  client.open();
+}
+
+function loadPersona() {
+  if (window.Persona) return Promise.resolve(window.Persona);
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://cdn.withpersona.com/dist/persona-v5.0.0.js";
+    script.onload = () => resolve(window.Persona);
+    script.onerror = () => reject(new Error("Persona could not be loaded."));
+    document.head.appendChild(script);
+  });
+}
+
 function Onboarding({ me, onDone }) {
   const [dob, setDob] = useState(me.date_of_birth || "");
   const [error, setError] = useState("");
+  const [verify, setVerify] = useState(false);
   async function save(event) {
     event.preventDefault();
     try {
       if (!isAdult(dob)) throw new Error("You must be 18 or older to join.");
       await api("/auth/me", { method: "PUT", body: { date_of_birth: dob } });
-      await onDone();
+      setVerify(true);
     } catch (err) {
       setError(err.message);
     }
   }
+  if (verify) return <VerifyId onDone={onDone} />;
   return (
     <form className="card" onSubmit={save}>
       <h2>Confirm you are 18+</h2>
@@ -184,12 +248,13 @@ function Discover({ setError, setNotice }) {
   const [recs, setRecs] = useState([]);
   const [ice, setIce] = useState("");
   const [loading, setLoading] = useState(true);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
 
   async function search(event) {
     event?.preventDefault();
     setLoading(true);
     try {
-      const data = await api("/discovery/search/members", { method: "POST", body: { query } });
+      const data = await api("/discovery/search/members", { method: "POST", body: { query, verified_only: verifiedOnly } });
       setHits(data.hits || []);
     } catch (err) {
       setError(err.message);
@@ -200,8 +265,8 @@ function Discover({ setError, setNotice }) {
 
   useEffect(() => {
     search();
-    api("/discovery/recommendations/members").then(setRecs).catch(() => {});
-  }, []);
+    api(`/discovery/recommendations/members?verified_only=${verifiedOnly}`).then(setRecs).catch(() => {});
+  }, [verifiedOnly]);
 
   async function like(publicId) {
     try {
@@ -242,6 +307,7 @@ function Discover({ setError, setNotice }) {
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search values, interests, city" />
           <button className="btn">Search</button>
         </div>
+        <label><input type="checkbox" checked={verifiedOnly} onChange={(e) => setVerifiedOnly(e.target.checked)} /> Verified only</label>
       </form>
       {ice && <p className="card">{ice}</p>}
       {loading && <p className="muted">Loading people…</p>}
@@ -249,7 +315,7 @@ function Discover({ setError, setNotice }) {
       <div className="grid two">
         {cards.map((person) => (
           <article className="card" key={person.public_id}>
-            <h3>{person.display_name}{person.age ? `, ${person.age}` : ""}</h3>
+            <h3>{person.display_name}{person.age ? `, ${person.age}` : ""}{person.verified ? " · Verified" : ""}</h3>
             <p className="muted">{[person.city, person.region].filter(Boolean).join(", ") || "City hidden"}</p>
             <p>{person.bio}</p>
             <div className="chips">{(person.values || []).map((value) => <span className="chip" key={value}>{value}</span>)}</div>
@@ -268,15 +334,17 @@ function Discover({ setError, setNotice }) {
 function Matches({ setError, setTab }) {
   const [matches, setMatches] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
   useEffect(() => {
-    api("/discovery/matches").then(setMatches).catch((err) => setError(err.message)).finally(() => setLoading(false));
-  }, []);
+    api(`/discovery/matches?verified_only=${verifiedOnly}`).then(setMatches).catch((err) => setError(err.message)).finally(() => setLoading(false));
+  }, [verifiedOnly]);
   return (
     <div className="grid two">
+      <label className="card"><input type="checkbox" checked={verifiedOnly} onChange={(e) => setVerifiedOnly(e.target.checked)} /> Verified matches only</label>
       {loading && <p className="muted">Loading matches…</p>}
       {matches.map((person) => (
         <article className="card" key={person.public_id}>
-          <h3>{person.display_name}</h3>
+          <h3>{person.display_name}{person.verified ? " · Verified" : ""}</h3>
           <p>{person.bio}</p>
           <button className="btn secondary" onClick={() => setTab("chat")}>Message</button>
         </article>
@@ -586,14 +654,25 @@ function Profile({ me, onSaved, setError, setNotice }) {
       <input type="file" accept="image/*" onChange={upload} />
       <div className="row" style={{ marginTop: 12 }}>
         <button className="btn clay">Save profile</button>
-        <button className="btn secondary" type="button" onClick={() => api("/verification/start", { method: "POST" }).then((result) => {
-          setStatus(result.status || "pending");
-          if (result.hosted_flow_url) window.open(result.hosted_flow_url, "_blank", "noopener");
-        })}>
-          Start verification
-        </button>
+        <VerifyId compact />
       </div>
     </form>
+  );
+}
+
+function AdminVerifications({ setError }) {
+  const [rows, setRows] = useState([]);
+  useEffect(() => {
+    api("/admin/verifications").then(setRows).catch((err) => setError(err.message));
+  }, []);
+  return (
+    <div className="card">
+      <h2>Verification status</h2>
+      {!rows.length && <p className="muted">No members yet.</p>}
+      {rows.map((row) => (
+        <p key={row.public_id}>{row.public_id}: {row.verification_status}</p>
+      ))}
+    </div>
   );
 }
 

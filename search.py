@@ -147,6 +147,7 @@ class MemberSearchRequest(BaseModel):
     radius_km: int = 50
     page: int = 0
     hits_per_page: int = 20
+    verified_only: bool = False
 
     @field_validator("age_min", "age_max")
     @classmethod
@@ -666,6 +667,8 @@ def search_members(
             source = "database"
     else:
         hits = db_search_members(session, current_user, payload)
+    if payload.verified_only:
+        hits = [hit for hit in hits if hit.get("verified")]
     return {"source": source, "hits": hits, "page": payload.page}
 
 

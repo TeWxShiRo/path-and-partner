@@ -222,6 +222,8 @@ def public_member_card(user: User, profile: DiscoveryProfile) -> dict:
         "city": city["city"] if city else None,
         "region": city["region"] if city else None,
         "country": city["country"] if city else None,
+        "verification_status": user.verification_status,
+        "verified": user.verification_status == "verified",
     }
 
 

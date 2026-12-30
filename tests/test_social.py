@@ -115,9 +115,11 @@ def test_verification_stub_and_console_email(client, capsys):
     created = register_user(client, "verify@example.com", date_of_birth="1991-02-02")
     headers, _ = auth_header(client, "verify@example.com")
     status = client.get("/verification/status", headers=headers)
-    assert status.json()["provider"] == "manual"
+    assert status.json()["provider"] == "coming_soon"
     started = client.post("/verification/start", headers=headers)
-    assert started.json()["status"] == "pending"
+    assert started.json()["coming_soon"] is True
+    assert started.json()["detail"] == "ID verification is coming soon."
+    assert client.get("/verification/status", headers=headers).json()["status"] == "unverified"
     captured = capsys.readouterr()
     assert "Welcome to Path & Partner" in captured.out
     assert created["email"] == "verify@example.com"

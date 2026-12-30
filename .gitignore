@@ -8,3 +8,5 @@ uploads/
 web/node_modules/
 web/dist/
 .pglite/
+
+web/.vite/

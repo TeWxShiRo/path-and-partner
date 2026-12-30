@@ -15,21 +15,20 @@ from typing import Optional, List, Dict
 from datetime import datetime, date, timedelta, timezone
 from contextlib import asynccontextmanager
 import json
+import secrets
 import sys
 import types
 import uuid
-
-DEV_SECRET_KEY = "change-this-to-a-long-random-string-in-production"
 
 # ====================== CONFIG ======================
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Path & Partner"
     ENVIRONMENT: str = "development"
-    SECRET_KEY: str = DEV_SECRET_KEY
+    SECRET_KEY: Optional[str] = None
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7
     DATABASE_URL: str = "sqlite:///./path_partner.db"
-    CORS_ORIGINS: str = "*"
+    CORS_ORIGINS: str = "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:8000,http://localhost:8000"
     ALGOLIA_APP_ID: Optional[str] = None
     ALGOLIA_ADMIN_API_KEY: Optional[str] = None
     ALGOLIA_SEARCH_API_KEY: Optional[str] = None
@@ -79,11 +78,8 @@ def validate_runtime_settings(cfg: Optional[Settings] = None) -> None:
     if env not in {"production", "prod"}:
         return
     secret = (cfg.SECRET_KEY or "").strip()
-    if not secret or secret == DEV_SECRET_KEY:
-        raise RuntimeError(
-            "SECRET_KEY must be set to a strong unique value in production; "
-            "the development default is not allowed."
-        )
+    if not secret:
+        raise RuntimeError("SECRET_KEY must be set to a strong unique value in production.")
 
 def new_public_id() -> str:
     return str(uuid.uuid4())
@@ -122,6 +118,7 @@ if _MODEL_REGISTRY in sys.modules:
     XRSession = _registry.XRSession
     HealthLog = _registry.HealthLog
     ChatMessage = _registry.ChatMessage
+    AppSecret = getattr(_registry, "AppSecret", None)
 else:
     class User(SQLModel, table=True):
         id: Optional[int] = Field(default=None, primary_key=True)
@@ -193,6 +190,10 @@ else:
         source: Optional[str] = "manual"  # manual, healthkit, google_health, future_sensor
         created_at: datetime = Field(default_factory=utcnow)
 
+    class AppSecret(SQLModel, table=True):
+        name: str = Field(primary_key=True)
+        value: str
+
     class ChatMessage(SQLModel, table=True):
         id: Optional[int] = Field(default=None, primary_key=True)
         sender_id: int = Field(foreign_key="user.id")
@@ -210,6 +211,7 @@ else:
     _registry.XRSession = XRSession
     _registry.HealthLog = HealthLog
     _registry.ChatMessage = ChatMessage
+    _registry.AppSecret = AppSecret
     sys.modules[_MODEL_REGISTRY] = _registry
 
 # ====================== REQUEST SCHEMAS ======================
@@ -283,15 +285,33 @@ def verify_password(plain_password, hashed_password):
 def get_password_hash(password):
     return pwd_context.hash(password)
 
+def jwt_secret() -> str:
+    secret = (settings.SECRET_KEY or "").strip()
+    if not secret:
+        raise RuntimeError("JWT secret is not configured")
+    return secret
+
+def ensure_jwt_secret() -> None:
+    if (settings.SECRET_KEY or "").strip():
+        return
+    with Session(engine) as session:
+        row = session.get(AppSecret, "jwt") if AppSecret is not None else None
+        if row is None:
+            row = AppSecret(name="jwt", value=secrets.token_urlsafe(48))
+            session.add(row)
+            session.commit()
+            session.refresh(row)
+        settings.SECRET_KEY = row.value
+
 def create_access_token(data: dict):
     to_encode = data.copy()
     expire = utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     to_encode.update({"exp": expire})
-    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+    return jwt.encode(to_encode, jwt_secret(), algorithm=settings.ALGORITHM)
 
 def user_from_token(token: str, session: Session) -> Optional[User]:
     try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        payload = jwt.decode(token, jwt_secret(), algorithms=[settings.ALGORITHM])
         email: str = payload.get("sub")
         if email is None:
             return None
@@ -370,6 +390,7 @@ async def lifespan(app: FastAPI):
     init_sentry()
     SQLModel.metadata.create_all(engine)
     ensure_sqlite_columns()
+    ensure_jwt_secret()
     from search import configure_search_indexes, process_search_outbox
     configure_search_indexes()
     with Session(engine) as session:
@@ -401,18 +422,13 @@ app.add_middleware(
 # ====================== AUTH ROUTES ======================
 @app.post("/auth/register")
 def register(
-    payload: Optional[RegisterRequest] = Body(default=None),
-    email: Optional[str] = Query(default=None),
-    password: Optional[str] = Query(default=None),
-    full_name: Optional[str] = Query(default=None),
+    payload: RegisterRequest,
     session: Session = Depends(get_session),
 ):
-    date_of_birth = None
-    if payload is not None:
-        email = payload.email
-        password = payload.password
-        full_name = payload.full_name
-        date_of_birth = payload.date_of_birth
+    email = payload.email
+    password = payload.password
+    full_name = payload.full_name
+    date_of_birth = payload.date_of_birth
     if not email or not password:
         raise HTTPException(status_code=422, detail="email and password are required")
     if date_of_birth is not None and age_years(date_of_birth) < 18:
@@ -426,7 +442,7 @@ def register(
         full_name=full_name,
         date_of_birth=date_of_birth,
         public_id=new_public_id(),
-        is_admin=bool(settings.ADMIN_EMAIL and email.lower() == settings.ADMIN_EMAIL.lower()),
+        is_admin=False,
     )
     session.add(user)
     session.commit()
@@ -602,8 +618,12 @@ def resolve_chat_recipient(session: Session, sender: User, recipient_id: Optiona
     if recipient is None or not recipient.is_active:
         raise HTTPException(status_code=404, detail="Recipient not found")
     from discovery import blocked_user_ids
+    from social import matched_user_ids
     if recipient.id in blocked_user_ids(session, sender.id):
         raise HTTPException(status_code=403, detail="Cannot message this user")
+    partner_linked = sender.partner_id == recipient.id or recipient.partner_id == sender.id
+    if not partner_linked and recipient.id not in matched_user_ids(session, sender.id):
+        raise HTTPException(status_code=403, detail="Chat is limited to matches and linked partners")
     return recipient
 
 @app.websocket("/ws/chat")
@@ -695,6 +715,7 @@ def list_messages(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ):
+    resolve_chat_recipient(session, current_user, with_user_id)
     rows = session.exec(
         select(ChatMessage).where(
             (

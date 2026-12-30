@@ -18,6 +18,8 @@ for _key in (
     "RESEND_API_KEY",
     "POSTMARK_API_KEY",
     "S3_BUCKET",
+    "CURSOR_APP_ID",
+    "CURSOR_APP_IDENTITY_ISSUER",
 ):
     os.environ.pop(_key, None)
 

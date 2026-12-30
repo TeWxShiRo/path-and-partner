@@ -113,6 +113,14 @@ def test_chat_websocket_requires_auth_and_is_private(client):
     assert unmatched.status_code == 403
 
 
+def test_published_demo_login_requires_viewer(client, monkeypatch):
+    monkeypatch.setenv("CURSOR_APP_ID", "app_test")
+    monkeypatch.setenv("CURSOR_APP_IDENTITY_ISSUER", "https://identity.example")
+    denied = client.post("/api/auth/demo")
+    assert denied.status_code == 401
+    assert denied.json()["detail"] == "Sign in to explore the demo"
+
+
 def test_api_prefix_register_and_demo_login(client):
     created = client.post(
         "/api/auth/register",

@@ -3,7 +3,7 @@
 # Couples hub plus opt-in discovery, communities, and search.
 # Python 3.11+ | Run: uvicorn path_partner:app --reload
 
-from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Body, Query
+from fastapi import FastAPI, Depends, HTTPException, Request, status, WebSocket, WebSocketDisconnect, Body, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlmodel import SQLModel, Field, create_engine, Session, select
@@ -513,10 +513,42 @@ def register(
     return {"id": user.id, "email": user.email, "public_id": user.public_id}
 
 DEMO_MEMBER_EMAIL = "alex@example.com"
+_jwks_cache = {"issuer": "", "keys": [], "fetched_at": 0.0}
+
+def _load_identity_keys(issuer: str) -> list:
+    import time
+    import httpx
+    now = time.time()
+    if _jwks_cache["issuer"] == issuer and _jwks_cache["keys"] and now - _jwks_cache["fetched_at"] < 300:
+        return _jwks_cache["keys"]
+    response = httpx.get(issuer.rstrip("/") + "/keys", timeout=10)
+    response.raise_for_status()
+    keys = response.json().get("keys") or []
+    _jwks_cache.update({"issuer": issuer, "keys": keys, "fetched_at": now})
+    return keys
+
+def published_viewer_ok(request: Request) -> bool:
+    """On the published host, demo login requires the gate's signed-in viewer."""
+    app_id = os.environ.get("CURSOR_APP_ID", "").strip()
+    if not app_id:
+        return True
+    issuer = os.environ.get("CURSOR_APP_IDENTITY_ISSUER", "").strip()
+    token = request.headers.get("x-cursor-identity-v2") or request.headers.get("x-cursor-identity") or ""
+    if not issuer or not token:
+        return False
+    try:
+        header = jwt.get_unverified_header(token)
+        key = next(item for item in _load_identity_keys(issuer) if item.get("kid") == header.get("kid"))
+        claims = jwt.decode(token, key, algorithms=["RS256"], audience=app_id, issuer=issuer)
+    except Exception:
+        return False
+    return bool(claims.get("sub"))
 
 @app.post("/auth/demo")
-def demo_login(session: Session = Depends(get_session)):
-    """Sign in as the seeded sample member so the owner can browse without registering."""
+def demo_login(request: Request, session: Session = Depends(get_session)):
+    """Sign in as the seeded sample member. Published requests must carry the gate identity."""
+    if not published_viewer_ok(request):
+        raise HTTPException(status_code=401, detail="Sign in to explore the demo")
     user = session.exec(select(User).where(User.email == DEMO_MEMBER_EMAIL)).first()
     if user is None:
         from scripts.seed import main as seed_demo

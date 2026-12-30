@@ -113,6 +113,20 @@ def test_chat_websocket_requires_auth_and_is_private(client):
     assert unmatched.status_code == 403
 
 
+def test_api_prefix_register_and_demo_login(client):
+    created = client.post(
+        "/api/auth/register",
+        json={"email": "prefix@example.com", "password": "password123", "full_name": "Prefix", "date_of_birth": "1991-01-01"},
+    )
+    assert created.status_code == 200, created.text
+    demo = client.post("/api/auth/demo")
+    assert demo.status_code == 200, demo.text
+    me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {demo.json()['access_token']}"})
+    assert me.status_code == 200
+    assert me.json()["email"] == "alex@example.com"
+    assert me.json()["date_of_birth"]
+
+
 def test_register_accepts_optional_date_of_birth(client):
     created = register_user(client, "dob@example.com", date_of_birth="1990-01-01")
     headers, _ = auth_header(client, "dob@example.com")

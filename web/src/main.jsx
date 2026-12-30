@@ -9,7 +9,7 @@ createRoot(document.getElementById("root")).render(
   </React.StrictMode>
 );
 
-fetch("/config/public").then((response) => response.json()).then((cfg) => {
+fetch("/api/config/public", { credentials: "include" }).then((response) => response.json()).then((cfg) => {
   if (!cfg?.sentry_dsn) return;
   const script = document.createElement("script");
   script.src = "https://browser.sentry-cdn.com/8.47.0/bundle.min.js";

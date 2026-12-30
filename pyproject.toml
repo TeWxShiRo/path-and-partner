@@ -1,0 +1,10 @@
+[project]
+name = "path-and-partner"
+version = "0.4.0"
+requires-python = ">=3.11"
+
+[tool.vercel]
+entrypoint = "path_partner:app"
+
+[tool.vercel.scripts]
+build = "cd web && npm install && npm run build"

@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7
     DATABASE_URL: str = "sqlite:///./path_partner.db"
-    CORS_ORIGINS: str = "*"
+    CORS_ORIGINS: str = "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:8000,http://localhost:8000"
     ALGOLIA_APP_ID: Optional[str] = None
     ALGOLIA_ADMIN_API_KEY: Optional[str] = None
     ALGOLIA_SEARCH_API_KEY: Optional[str] = None
@@ -422,18 +422,13 @@ app.add_middleware(
 # ====================== AUTH ROUTES ======================
 @app.post("/auth/register")
 def register(
-    payload: Optional[RegisterRequest] = Body(default=None),
-    email: Optional[str] = Query(default=None),
-    password: Optional[str] = Query(default=None),
-    full_name: Optional[str] = Query(default=None),
+    payload: RegisterRequest,
     session: Session = Depends(get_session),
 ):
-    date_of_birth = None
-    if payload is not None:
-        email = payload.email
-        password = payload.password
-        full_name = payload.full_name
-        date_of_birth = payload.date_of_birth
+    email = payload.email
+    password = payload.password
+    full_name = payload.full_name
+    date_of_birth = payload.date_of_birth
     if not email or not password:
         raise HTTPException(status_code=422, detail="email and password are required")
     if date_of_birth is not None and age_years(date_of_birth) < 18:
@@ -623,8 +618,12 @@ def resolve_chat_recipient(session: Session, sender: User, recipient_id: Optiona
     if recipient is None or not recipient.is_active:
         raise HTTPException(status_code=404, detail="Recipient not found")
     from discovery import blocked_user_ids
+    from social import matched_user_ids
     if recipient.id in blocked_user_ids(session, sender.id):
         raise HTTPException(status_code=403, detail="Cannot message this user")
+    partner_linked = sender.partner_id == recipient.id or recipient.partner_id == sender.id
+    if not partner_linked and recipient.id not in matched_user_ids(session, sender.id):
+        raise HTTPException(status_code=403, detail="Chat is limited to matches and linked partners")
     return recipient
 
 @app.websocket("/ws/chat")
@@ -716,6 +715,7 @@ def list_messages(
     current_user: User = Depends(get_current_user),
     session: Session = Depends(get_session),
 ):
+    resolve_chat_recipient(session, current_user, with_user_id)
     rows = session.exec(
         select(ChatMessage).where(
             (

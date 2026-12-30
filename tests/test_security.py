@@ -71,7 +71,16 @@ def test_chat_websocket_requires_auth_and_is_private(client):
     _, token_b = auth_header(client, "b@example.com")
     _, token_c = auth_header(client, "c@example.com")
 
+    user_a = client.get("/auth/me", headers=headers_a).json()
     user_b = client.get("/auth/me", headers=auth_header(client, "b@example.com")[0]).json()
+    with Session(engine) as session:
+        a = session.get(User, user_a["id"])
+        b = session.get(User, user_b["id"])
+        a.partner_id = b.id
+        b.partner_id = a.id
+        session.add(a)
+        session.add(b)
+        session.commit()
 
     try:
         with client.websocket_connect("/ws/chat"):
@@ -88,15 +97,20 @@ def test_chat_websocket_requires_auth_and_is_private(client):
                 assert received_a["content"] == "hello partner"
                 assert received_b["content"] == "hello partner"
                 ws_c.send_json({"recipient_id": user_b["id"], "content": "from c"})
-                # Drain C and B messages so a timeout-style check can confirm A did not get C's chat.
-                ws_c.receive_json()
-                ws_b.receive_json()
+                denied = ws_c.receive_json()
+                assert denied.get("error")
 
     history = client.get(f"/chat/messages?with_user_id={user_b['id']}", headers=headers_a)
     assert history.status_code == 200
     contents = [row["content"] for row in history.json()]
     assert "hello partner" in contents
     assert "from c" not in contents
+    unmatched = client.post(
+        "/chat/messages",
+        headers=auth_header(client, "c@example.com")[0],
+        json={"recipient_id": user_b["id"], "content": "should fail"},
+    )
+    assert unmatched.status_code == 403
 
 
 def test_register_accepts_optional_date_of_birth(client):

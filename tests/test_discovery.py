@@ -19,13 +19,14 @@ def test_age_gate_blocks_underage_and_missing_dob(client):
     missing = client.put("/discovery/profile", headers=headers, json=payload)
     assert missing.status_code == 403
 
-    register_user(client, "teen@example.com", date_of_birth="2012-01-01")
-    teen_headers, _ = auth_header(client, "teen@example.com")
-    underage = client.put(
-        "/discovery/profile",
-        headers=teen_headers,
-        json=adult_profile(date_of_birth="2012-01-01"),
+    blocked_register = client.post(
+        "/auth/register",
+        json={"email": "teen@example.com", "password": "password123", "date_of_birth": "2012-01-01"},
     )
+    assert blocked_register.status_code == 403
+    register_user(client, "teen@example.com")
+    teen_headers, _ = auth_header(client, "teen@example.com")
+    underage = client.put("/auth/me", headers=teen_headers, json={"date_of_birth": "2012-01-01"})
     assert underage.status_code == 403
     search = client.post("/discovery/search/members", headers=teen_headers, json={"query": ""})
     assert search.status_code == 403

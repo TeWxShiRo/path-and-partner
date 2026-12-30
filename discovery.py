@@ -34,6 +34,8 @@ class DiscoveryProfile(SQLModel, table=True):
     preferred_age_max: int = 99
     last_active_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
+    photo_url: Optional[str] = None
+    moderation_status: str = "approved"
 
 
 class Community(SQLModel, table=True):
@@ -192,14 +194,18 @@ def member_is_searchable(user: User, profile: Optional[DiscoveryProfile]) -> boo
         return False
     if not profile.discovery_opt_in or profile.visibility != "discoverable":
         return False
+    if getattr(profile, "moderation_status", "approved") != "approved":
+        return False
     return age_years(user.date_of_birth) >= MIN_ADULT_AGE
 
 
 def public_member_card(user: User, profile: DiscoveryProfile) -> dict:
     city = city_public(profile.city_id) if profile.location_opt_in else None
     return {
+        "user_id": user.id,
         "public_id": user.public_id,
         "display_name": profile.display_name,
+        "photo_url": profile.photo_url or user.photo_url,
         "bio": profile.bio,
         "values": profile.values or [],
         "interests": profile.interests or [],
@@ -269,6 +275,8 @@ def get_my_profile(current_user: User = Depends(get_current_user), session: Sess
         "preferred_age_min": profile.preferred_age_min,
         "preferred_age_max": profile.preferred_age_max,
         "city": city_public(profile.city_id),
+        "photo_url": profile.photo_url,
+        "moderation_status": profile.moderation_status,
     }
 
 
@@ -306,6 +314,18 @@ def upsert_profile(
     session.add(profile)
     session.commit()
     session.refresh(profile)
+    from social import screen_or_flag
+    screened = screen_or_flag(
+        session,
+        f"{profile.display_name}\n{profile.bio or ''}",
+        "member",
+        current_user.public_id,
+    )
+    if screened.get("flagged"):
+        profile.moderation_status = "flagged"
+        profile.visibility = "hidden"
+        session.add(profile)
+        session.commit()
     _sync_member(session, current_user)
     return get_my_profile(current_user, session)
 
@@ -409,6 +429,17 @@ def create_community(
     session.refresh(community)
     session.add(CommunityMembership(user_id=current_user.id, community_id=community.id, role="owner"))
     session.commit()
+    from social import screen_or_flag
+    screened = screen_or_flag(
+        session,
+        f"{community.name}\n{community.description or ''}",
+        "community",
+        community.public_id,
+    )
+    if screened.get("flagged"):
+        community.visibility = "private"
+        session.add(community)
+        session.commit()
     _sync_community(session, community)
     return public_community_card(community)
 

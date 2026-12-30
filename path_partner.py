@@ -34,6 +34,24 @@ class Settings(BaseSettings):
     ALGOLIA_ADMIN_API_KEY: Optional[str] = None
     ALGOLIA_SEARCH_API_KEY: Optional[str] = None
     ALGOLIA_INDEX_PREFIX: str = ""
+    OPENAI_API_KEY: Optional[str] = None
+    ANTHROPIC_API_KEY: Optional[str] = None
+    ANTHROPIC_MODEL: str = "claude-3-5-haiku-latest"
+    SENTRY_DSN: Optional[str] = None
+    SENTRY_DSN_FRONTEND: Optional[str] = None
+    RESEND_API_KEY: Optional[str] = None
+    POSTMARK_API_KEY: Optional[str] = None
+    EMAIL_FROM: Optional[str] = None
+    S3_BUCKET: Optional[str] = None
+    S3_ENDPOINT_URL: Optional[str] = None
+    S3_ACCESS_KEY_ID: Optional[str] = None
+    S3_SECRET_ACCESS_KEY: Optional[str] = None
+    S3_REGION: Optional[str] = None
+    S3_PUBLIC_BASE_URL: Optional[str] = None
+    IMAGE_MODERATION_PROVIDER: Optional[str] = None
+    IMAGE_MODERATION_API_KEY: Optional[str] = None
+    IDENTITY_PROVIDER: str = "manual"
+    ADMIN_EMAIL: Optional[str] = None
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -106,6 +124,9 @@ else:
         full_name: Optional[str] = None
         date_of_birth: Optional[date] = None
         is_active: bool = True
+        is_admin: bool = False
+        photo_url: Optional[str] = None
+        verification_status: str = "unverified"
         partner_id: Optional[int] = Field(default=None, foreign_key="user.id")
         created_at: datetime = Field(default_factory=utcnow)
 
@@ -300,6 +321,9 @@ def ensure_sqlite_columns() -> None:
         "user": [
             ("public_id", "ALTER TABLE user ADD COLUMN public_id VARCHAR"),
             ("date_of_birth", "ALTER TABLE user ADD COLUMN date_of_birth DATE"),
+            ("is_admin", "ALTER TABLE user ADD COLUMN is_admin BOOLEAN DEFAULT 0"),
+            ("photo_url", "ALTER TABLE user ADD COLUMN photo_url VARCHAR"),
+            ("verification_status", "ALTER TABLE user ADD COLUMN verification_status VARCHAR DEFAULT 'unverified'"),
         ],
         "chatmessage": [
             ("recipient_id", "ALTER TABLE chatmessage ADD COLUMN recipient_id INTEGER"),
@@ -335,6 +359,8 @@ def ensure_sqlite_columns() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     validate_runtime_settings()
+    from integrations import init_sentry
+    init_sentry()
     SQLModel.metadata.create_all(engine)
     ensure_sqlite_columns()
     from search import configure_search_indexes, process_search_outbox
@@ -346,7 +372,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Path & Partner",
     description="Couples hub plus opt-in values-based discovery, communities, and search.",
-    version="0.3.0",
+    version="0.4.0",
     lifespan=lifespan,
 )
 
@@ -376,6 +402,8 @@ def register(
         date_of_birth = payload.date_of_birth
     if not email or not password:
         raise HTTPException(status_code=422, detail="email and password are required")
+    if date_of_birth is not None and age_years(date_of_birth) < 18:
+        raise HTTPException(status_code=403, detail="You must be 18 or older to join")
     existing = session.exec(select(User).where(User.email == email)).first()
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
@@ -385,10 +413,13 @@ def register(
         full_name=full_name,
         date_of_birth=date_of_birth,
         public_id=new_public_id(),
+        is_admin=bool(settings.ADMIN_EMAIL and email.lower() == settings.ADMIN_EMAIL.lower()),
     )
     session.add(user)
     session.commit()
     session.refresh(user)
+    from integrations import send_email
+    send_email(user.email, "Welcome to Path & Partner", "Your account is ready. Discovery stays off until you opt in.")
     return {"id": user.id, "email": user.email, "public_id": user.public_id}
 
 @app.post("/auth/token")
@@ -411,6 +442,9 @@ def read_me(current_user: User = Depends(get_current_user)):
         "date_of_birth": current_user.date_of_birth.isoformat() if current_user.date_of_birth else None,
         "is_active": current_user.is_active,
         "partner_id": current_user.partner_id,
+        "is_admin": current_user.is_admin,
+        "photo_url": current_user.photo_url,
+        "verification_status": current_user.verification_status,
     }
 
 @app.put("/auth/me")
@@ -422,6 +456,8 @@ def update_me(
     if payload.full_name is not None:
         current_user.full_name = payload.full_name
     if payload.date_of_birth is not None:
+        if age_years(payload.date_of_birth) < 18:
+            raise HTTPException(status_code=403, detail="You must be 18 or older")
         current_user.date_of_birth = payload.date_of_birth
     session.add(current_user)
     session.commit()
@@ -593,6 +629,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                 except HTTPException as exc:
                     await websocket.send_text(json.dumps({"error": exc.detail}))
                     continue
+                from social import screen_or_flag
+                screened = screen_or_flag(session, content, "message", f"{sender.public_id}:{recipient.public_id}")
+                if screened.get("flagged"):
+                    session.commit()
+                    await websocket.send_text(json.dumps({"error": "Message held for review"}))
+                    continue
                 msg = ChatMessage(
                     sender_id=sender.id,
                     recipient_id=recipient.id,
@@ -618,6 +660,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
 @app.post("/chat/messages")
 def save_message(payload: ChatMessageCreate, current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
     recipient = resolve_chat_recipient(session, current_user, payload.recipient_id)
+    from social import screen_or_flag
+    screened = screen_or_flag(session, payload.content, "message", f"{current_user.public_id}:{recipient.public_id}")
+    if screened.get("flagged"):
+        session.commit()
+        raise HTTPException(status_code=422, detail="Message held for review")
     msg = ChatMessage(
         sender_id=current_user.id,
         recipient_id=recipient.id,
@@ -647,6 +694,41 @@ def list_messages(
     ).all()
     return rows
 
+@app.get("/chat/conversations")
+def list_conversations(current_user: User = Depends(get_current_user), session: Session = Depends(get_session)):
+    rows = session.exec(
+        select(ChatMessage).where(
+            (ChatMessage.sender_id == current_user.id) | (ChatMessage.recipient_id == current_user.id)
+        )
+    ).all()
+    latest = {}
+    for row in rows:
+        other_id = row.recipient_id if row.sender_id == current_user.id else row.sender_id
+        if other_id is None:
+            continue
+        prev = latest.get(other_id)
+        if prev is None or (row.created_at and prev.created_at and row.created_at >= prev.created_at):
+            latest[other_id] = row
+    conversations = []
+    for other_id, row in latest.items():
+        other = session.get(User, other_id)
+        if other is None:
+            continue
+        conversations.append({
+            "user_id": other.id,
+            "public_id": other.public_id,
+            "last_message": row.content,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+        })
+    return conversations
+
+@app.get("/config/public")
+def public_config():
+    return {
+        "sentry_dsn": settings.SENTRY_DSN_FRONTEND,
+        "environment": settings.ENVIRONMENT,
+    }
+
 # ====================== ROOT ======================
 @app.get("/")
 def root():
@@ -659,9 +741,22 @@ def root():
 
 from discovery import router as discovery_router  # noqa: E402
 from search import router as search_router  # noqa: E402
+from social import router as social_router  # noqa: E402
+from recommendations import router as recommendations_router  # noqa: E402
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 
 app.include_router(discovery_router)
 app.include_router(search_router)
+app.include_router(social_router)
+app.include_router(recommendations_router)
+
+_uploads = Path("uploads")
+_uploads.mkdir(exist_ok=True)
+app.mount("/uploads", StaticFiles(directory=str(_uploads)), name="uploads")
+_web_dist = Path("web/dist")
+if _web_dist.exists():
+    app.mount("/app", StaticFiles(directory=str(_web_dist), html=True), name="web")
 
 if __name__ == "__main__":
     import uvicorn

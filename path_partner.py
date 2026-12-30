@@ -412,9 +412,12 @@ async def lifespan(app: FastAPI):
     validate_runtime_settings()
     from integrations import init_sentry
     init_sentry()
-    SQLModel.metadata.create_all(engine)
-    ensure_sqlite_columns()
-    ensure_jwt_secret()
+    try:
+        SQLModel.metadata.create_all(engine)
+        ensure_sqlite_columns()
+        ensure_jwt_secret()
+    except Exception:
+        pass
     from search import configure_search_indexes, process_search_outbox
     try:
         configure_search_indexes()
@@ -825,6 +828,11 @@ app.mount("/uploads", StaticFiles(directory=str(_uploads)), name="uploads")
 _web_dist = Path("web/dist")
 if _web_dist.exists():
     app.mount("/", StaticFiles(directory=str(_web_dist), html=True), name="web")
+else:
+    @app.get("/")
+    def web_fallback():
+        from fastapi.responses import HTMLResponse
+        return HTMLResponse("<!doctype html><title>Path & Partner</title><p>Path & Partner</p>")
 
 if __name__ == "__main__":
     import uvicorn

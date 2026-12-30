@@ -2,6 +2,40 @@
 name = "path-and-partner"
 version = "0.4.0"
 requires-python = ">=3.11"
+dependencies = [
+  "fastapi",
+  "uvicorn[standard]",
+  "sqlmodel",
+  "pydantic-settings",
+  "python-jose[cryptography]",
+  "passlib[bcrypt]",
+  "python-multipart",
+  "algoliasearch>=4,<5",
+  "alembic",
+  "httpx",
+  "sentry-sdk",
+  "boto3",
+  "psycopg[binary]",
+]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = [
+  "app",
+  "cities",
+  "discovery",
+  "integrations",
+  "path_partner",
+  "recommendations",
+  "search",
+  "social",
+]
+
+[tool.setuptools.packages.find]
+include = ["scripts*"]
 
 [tool.vercel]
 entrypoint = "path_partner:app"

@@ -118,12 +118,30 @@ def runtime_database_url(url: str) -> str:
     return url
 
 _database_url = normalize_database_url(runtime_database_url(settings.DATABASE_URL))
-engine = create_engine(
-    _database_url,
-    echo=False,
-    pool_pre_ping=True,
-    connect_args={"check_same_thread": False} if _database_url.startswith("sqlite") else {},
-)
+def engine_options(url: str) -> dict:
+    """Connection settings per database. Serverless Postgres drops idle SSL connections."""
+    if url.startswith("sqlite"):
+        return {"pool_pre_ping": True, "connect_args": {"check_same_thread": False}}
+    options = {
+        "pool_pre_ping": True,
+        "pool_recycle": 280,
+        "connect_args": {
+            "connect_timeout": 10,
+            "keepalives": 1,
+            "keepalives_idle": 30,
+            "keepalives_interval": 10,
+            "keepalives_count": 5,
+        },
+    }
+    if os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        # Each serverless invocation may be frozen between requests; pooled
+        # connections come back with their SSL session closed by the server.
+        from sqlalchemy.pool import NullPool
+        options["poolclass"] = NullPool
+        options.pop("pool_recycle")
+    return options
+
+engine = create_engine(_database_url, echo=False, **engine_options(_database_url))
 _schema_ready = False
 
 def ensure_schema() -> None:
